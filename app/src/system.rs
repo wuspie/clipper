@@ -12,7 +12,9 @@ use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, 
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Shell::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow, SW_SHOWNORMAL, SetForegroundWindow};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetForegroundWindow, IsWindow, PM_QS_POSTMESSAGE, PM_REMOVE, PeekMessageW, SW_SHOWNORMAL, SetForegroundWindow,
+};
 
 use crate::detect::{is_elevated, monitor_rect, rect_of, registry_string, wide};
 
@@ -120,6 +122,18 @@ pub fn bring_back(window: isize) {
     }
 }
 
+/// Lets the windows of this thread go once the app has ended. CPUI closes a window with a message to
+/// it, which nobody reads after its loop is over, and the window would stay until the process ends.
+pub fn close_windows() {
+    unsafe {
+        let mut message = std::mem::zeroed();
+        // Only what was posted: a window that is not drawn any more asks for it without end.
+        while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE | PM_QS_POSTMESSAGE) != 0 {
+            DispatchMessageW(&message);
+        }
+    }
+}
+
 pub fn monitor_of(window: isize) -> [i32; 4] {
     sides(monitor_rect(window as _))
 }
@@ -138,5 +152,24 @@ pub fn local_time() -> String {
         let mut t = std::mem::zeroed();
         GetLocalTime(&mut t);
         format!("{}-{:02}-{:02} {:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, PostMessageW, WM_CLOSE, WS_POPUP};
+
+    #[test]
+    fn a_window_told_to_close_is_gone() {
+        unsafe {
+            let class = wide("STATIC");
+            let window = CreateWindowExW(0, class.as_ptr(), null(), WS_POPUP, 0, 0, 9, 9, null_mut(), null_mut(), null_mut(), null());
+            assert!(!window.is_null());
+            PostMessageW(window, WM_CLOSE, 0, 0);
+            assert_ne!(IsWindow(window), 0, "nobody has read it yet");
+            close_windows();
+            assert_eq!(IsWindow(window), 0);
+        }
     }
 }

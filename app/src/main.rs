@@ -694,6 +694,8 @@ fn main() -> Result<(), cpui::Error> {
     let options = Options::new("Clipper").appearance(Appearance::Dark).theme(look::theme()).fonts(look::fonts()).app_id(ID).icon(look::icon());
     let done = cpui::run_in_background(options, Clipper::new(instance, background));
     if INSTALL.load(Relaxed) {
+        // This process stays until the new version works, and its windows are not to be seen beside it.
+        system::close_windows();
         update::install(&[]);
     }
     done
