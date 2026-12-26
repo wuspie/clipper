@@ -197,9 +197,8 @@ impl Clipper {
                         }
                     });
                     let (secs, parts) = self.status.as_ref().map_or((0.0, &[][..]), |s| (s.secs, &s.timeline));
-                    let clip = f64::from(self.config.lock().unwrap().default_secs);
                     ui.column().w_fill().gap(6).children(|ui| {
-                        look::timeline(ui, 8.0, secs, parts, clip);
+                        look::timeline(ui, 8.0, secs, parts, secs);
                         ui.row().w_fill().children(|ui| {
                             ui.text(t::time_ago(nlu::clock_text(secs))).text_sm().muted().tabular_nums(true);
                             ui.spacer();
@@ -297,9 +296,6 @@ impl Clipper {
                         ui.spacer();
                         // Past the room around the keys, which is seen only under the pointer.
                         ui.row().translate(4, 0).children(|ui| hotkey(ui, &mut p.draft.hotkey, &mut p.recording));
-                    });
-                    setting(ui, false, t::clip_length(), t::clip_length_about(), |ui| {
-                        amount(ui, &mut p.draft.default_secs, 5..=600, 5, t::clip_length(), |v| nlu::clock_text(v.into()));
                     });
                     setting(ui, false, t::film(), t::film_about(), |ui| {
                         ui.spacer();
@@ -635,7 +631,7 @@ mod tests {
         };
         let seg = |name: &str, from, to| Segment { name: name.into(), from, to };
         let timeline = vec![seg("Desktop", 300.0, 130.0), seg("Lethal Company", 130.0, 0.0)];
-        let mut p = Popup::new(1, "Lethal Company".into(), 30.0, [0, 0, 1920, 1080], true);
+        let mut p = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], true);
         p.marked = Some((300.0, timeline.clone()));
         p.tags = vec!["смешное".into()];
         let frames: Vec<film::Frame> = (0..26).map(|i| film::tests::scene(f64::from(i) * 12.0)).collect();
@@ -678,7 +674,7 @@ mod tests {
         take("f", 24, &|p, _| p.leave());
         take("g", 20, &|p, _| p.finish("Сохранено · 2:46 · 84.2 МБ".into(), false));
         take("l", 40, &|p, _| p.finish(t::not_saved(t::mark_gone()), true));
-        let mut p = Popup::new(1, "Lethal Company".into(), 30.0, [0, 0, 1920, 1080], false);
+        let mut p = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], false);
         p.marked = Some((300.0, timeline.clone()));
         p.set_frames(frames.clone());
         draw("plain", p.size(), &mut Screen::Popup(p));

@@ -65,7 +65,8 @@ pub struct Popup {
     pub suggested: String,
     /// Seconds in the buffer and what they show, once the recorder has answered.
     pub marked: Option<(f64, Vec<Segment>)>,
-    pub default_secs: f64,
+    /// The most the buffer holds, which stands for what is in it until the recorder has answered.
+    buffer_secs: f64,
     /// The recorder did not take the request.
     pub dead: bool,
     /// Tags to complete, the likeliest first.
@@ -128,13 +129,13 @@ pub fn ease_out(t: f32) -> f32 {
 }
 
 impl Popup {
-    pub fn new(id: u64, suggested: String, default_secs: f64, monitor: [i32; 4], film: bool) -> Popup {
+    pub fn new(id: u64, suggested: String, buffer_secs: f64, monitor: [i32; 4], film: bool) -> Popup {
         Popup {
             id,
             text: suggested.clone(),
             suggested,
             marked: None,
-            default_secs,
+            buffer_secs,
             dead: false,
             tags: Vec::new(),
             monitor,
@@ -164,14 +165,19 @@ impl Popup {
         if self.text == self.suggested { Parsed::default() } else { nlu::parse(&self.text) }
     }
 
-    fn asked(&self, parsed: &Parsed) -> f64 {
-        parsed.secs.or(self.picked).unwrap_or(self.default_secs)
+    /// The length asked for, if any was.
+    fn asked(&self, parsed: &Parsed) -> Option<f64> {
+        parsed.secs.or(self.picked)
     }
 
-    /// How much will be kept: what was asked for, as far as the buffer reaches.
+    /// How much will be kept: what was asked for, as far as the buffer reaches, or else all of it.
     pub fn secs(&self, parsed: &Parsed) -> f64 {
-        let asked = self.asked(parsed);
-        self.marked.as_ref().map_or(asked, |(have, _)| asked.min(*have))
+        let have = self.marked.as_ref().map(|m| m.0);
+        match (self.asked(parsed), have) {
+            (Some(asked), Some(have)) => asked.min(have),
+            (Some(asked), None) => asked,
+            (None, have) => have.unwrap_or(self.buffer_secs),
+        }
     }
 
     pub fn set_frames(&mut self, frames: Vec<Frame>) {
@@ -200,9 +206,9 @@ impl Popup {
 
     /// Changes the length, in the text if it is written there.
     fn set_secs(&mut self, ui: &mut Ui<'_>, input: &Response, parsed: &Parsed, secs: f64) {
-        let have = self.marked.as_ref().map_or(600.0, |m| m.0);
+        let have = self.marked.as_ref().map_or(self.buffer_secs, |m| m.0);
         let secs = secs.min(have).max(SHORTEST.min(have));
-        if nlu::clock_text(secs) == nlu::clock_text(self.asked(parsed)) {
+        if nlu::clock_text(secs) == nlu::clock_text(self.asked(parsed).unwrap_or_else(|| self.secs(parsed))) {
             return;
         }
         if let Some(range) = parsed.length.first() {
@@ -490,9 +496,10 @@ impl Popup {
             return;
         }
         let secs = self.secs(parsed);
-        let asked = self.asked(parsed);
         self.clock.show(ui, &nlu::clock_text(secs));
-        if self.marked.is_some() && asked > secs + 1.0 {
+        if self.marked.is_some()
+            && let Some(asked) = self.asked(parsed).filter(|a| *a > secs + 1.0)
+        {
             ui.text(t::all_there_is(nlu::clock_text(asked))).text_size(13).text_color(WHITE);
         }
         for (tag, _) in parsed.tags.iter().take(4) {
@@ -598,7 +605,7 @@ mod tests {
     }
 
     fn host() -> cpui_test::Harness<Host> {
-        let mut popup = Popup::new(1, "Lethal Company".into(), 30.0, [0, 0, 1920, 1080], true);
+        let mut popup = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], true);
         popup.marked = Some((300.0, vec![seg("Desktop", 300.0, 100.0), seg("Lethal Company", 100.0, 0.0)]));
         popup.tags = vec!["ace".into(), "смешное".into(), "смех".into()];
         cpui_test::Harness::with(cpui_test::Setup::new().size(SIZE.0, SIZE.1 + UNDER), Host(popup, None))
@@ -607,8 +614,8 @@ mod tests {
     #[test]
     fn typing_replaces_the_name_and_enter_saves() {
         let mut h = host();
-        assert!(h.find(cpui_test::Role::Label, "0:30").is_some());
-        assert!(h.find(cpui_test::Role::Label, "Lethal Company").is_some());
+        assert!(h.find(cpui_test::Role::Label, "5:00").is_some());
+        assert!(h.find(cpui_test::Role::Label, "Desktop + Lethal Company").is_some());
         h.type_text("Клатч последние 3 минуты #ace");
         assert_eq!(h.app.0.text, "Клатч последние 3 минуты #ace");
         for shown in ["3:00", "#ace", "Desktop + Lethal Company"] {
@@ -655,6 +662,7 @@ mod tests {
     #[test]
     fn the_handle_does_not_jump() {
         let mut h = host();
+        h.app.0.picked = Some(30.0);
         h.key(Key::End);
         // At 0:30 of 5:00 it is just left of 576.
         let (left, y) = (MARGIN + 20.0, SIZE.1 - MARGIN - 28.0);
@@ -682,6 +690,12 @@ mod tests {
     fn arrows_change_the_length() {
         let mut h = host();
         let secs = |h: &cpui_test::Harness<Host>| h.app.0.secs(&h.app.0.parsed());
+        // There is nothing past the whole buffer.
+        h.key(Key::Up);
+        assert_eq!(secs(&h), 300.0);
+        h.key(Key::Down);
+        assert_eq!(secs(&h), 285.0);
+        h.app.0.picked = Some(30.0);
         h.key(Key::Up);
         assert_eq!((secs(&h), h.app.0.text.as_str()), (45.0, "Lethal Company"));
         for _ in 0..5 {
@@ -694,6 +708,21 @@ mod tests {
         assert_eq!((secs(&h), h.app.0.text.as_str()), (105.0, "Клатч последние 1:45 #ace"));
         h.key(Key::Down);
         assert_eq!((secs(&h), h.app.0.text.as_str()), (90.0, "Клатч последние 1:30 #ace"));
+    }
+
+    #[test]
+    fn without_a_length_the_whole_buffer_is_kept() {
+        let mut h = host();
+        let secs = |h: &cpui_test::Harness<Host>| h.app.0.secs(&h.app.0.parsed());
+        h.type_text("Клатч #ace");
+        for have in [300.0, 42.0, 301.5] {
+            h.app.0.marked = Some((have, vec![seg("Desktop", have, 0.0)]));
+            assert_eq!(secs(&h), have);
+        }
+        h.app.0.marked = None;
+        assert_eq!(secs(&h), 300.0);
+        h.type_text(" 30с");
+        assert_eq!(secs(&h), 30.0);
     }
 
     #[test]

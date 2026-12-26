@@ -25,8 +25,6 @@ pub struct Rule {
 pub struct Config {
     pub hotkey: String,
     pub folder: PathBuf,
-    /// Length of a clip whose text names none.
-    pub default_secs: u32,
     /// Pictures along the buffer in the save window, and its start to drag; else a plain bar.
     pub film: bool,
     pub buffer_secs: u32,
@@ -52,7 +50,6 @@ impl Default for Config {
         Config {
             hotkey: "alt-f8".into(),
             folder: home.join("Videos").join("Clipper"),
-            default_secs: 30,
             film: true,
             buffer_secs: 300,
             quality: 1,
@@ -210,7 +207,7 @@ mod tests {
     #[test]
     fn old_settings_load_with_new_fields() {
         let c: Config = serde_json::from_str(r#"{"hotkey":"f8"}"#).unwrap();
-        assert_eq!((c.hotkey.as_str(), c.default_secs), ("f8", 30));
+        assert_eq!((c.hotkey.as_str(), c.buffer_secs), ("f8", 300));
     }
 
     #[test]

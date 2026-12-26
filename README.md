@@ -20,7 +20,7 @@ Press **Alt+F8** and type what happened:
 fell down the stairs last 3 minutes #funny
 ```
 
-Clipper finds the length, the tag and the title in it. **Enter** saves the clip.
+Clipper finds the length, the tag and the title in it. Without a length it keeps the whole buffer. **Enter** saves the clip.
 
 ## Good to know
 

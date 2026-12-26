@@ -211,8 +211,6 @@ pub fn told(error: &str) -> String {
 texts! {
     clip: "Clip", "Клип", "Clip", "Clipe", "Clip";
     hotkey_about: "Click it to change it", "Нажмите на неё, чтобы сменить", "Haz clic para cambiarlo", "Clique para mudar", "Zum Ändern anklicken";
-    clip_length: "Clip length", "Длина клипа", "Duración del clip", "Duração do clipe", "Länge des Clips";
-    clip_length_about: "Unless you type your own", "Если не написать свою", "Si no escribes otra", "Se você não escrever outra", "Wenn du keine eigene angibst";
     film: "Frames on the bar", "Кадры на полосе", "Fotogramas en la barra", "Quadros na barra", "Bilder auf der Leiste";
     film_about: "And trimming with the mouse. A plain bar without them", "И обрезка мышью. Без них обычная полоса", "Y recorte con el ratón. Sin ellos, una barra simple", "E corte com o mouse. Sem eles, uma barra simples", "Und Kürzen mit der Maus. Ohne sie eine einfache Leiste";
     folder_about: "Each game gets a folder in it", "Внутри будет папка на каждую игру", "Dentro habrá una carpeta por juego", "Dentro haverá uma pasta por jogo", "Darin bekommt jedes Spiel einen Ordner";
