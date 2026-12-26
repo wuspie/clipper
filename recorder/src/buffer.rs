@@ -34,30 +34,35 @@ impl Ring {
         let now = packet.at;
         self.bytes += packet.data.len();
         self.packets.push_back(packet);
-        while self.bytes > self.max_bytes || self.span(now) > self.max_usec {
-            if !self.drop_front() {
+        while self.bytes > self.max_bytes || self.packets[0].at < now - self.max_usec {
+            if !self.drop_front(now) {
                 break;
             }
         }
     }
 
-    fn span(&self, now: i64) -> i64 {
-        self.packets.front().map_or(0, |p| now - p.at)
-    }
-
-    /// Drops one group of pictures, so the buffer always starts at a keyframe. False if only the
-    /// group being recorded is left.
-    fn drop_front(&mut self) -> bool {
+    /// Drops one group of pictures, so the buffer always starts at a keyframe. False if the group
+    /// is still needed: the rest would be shorter than `max_usec`, or it is the one being recorded.
+    fn drop_front(&mut self, now: i64) -> bool {
         let next = self.packets.iter().skip(1).position(|p| p.video && p.keyframe);
         let Some(next) = next else { return false };
+        if self.bytes <= self.max_bytes && self.packets[next + 1].at > now - self.max_usec {
+            return false;
+        }
         for packet in self.packets.drain(..=next) {
             self.bytes -= packet.data.len();
         }
         true
     }
 
+    /// When the buffer starts. The part of the first group beyond `max_usec` does not count, or the
+    /// length of a full buffer would go up and down with every group.
+    pub fn start(&self) -> Option<i64> {
+        Some(self.packets.front()?.at.max(self.packets.back()?.at.saturating_sub(self.max_usec)))
+    }
+
     pub fn seconds(&self) -> f64 {
-        self.packets.back().map_or(0.0, |p| self.span(p.at).max(0) as f64 / 1e6)
+        self.start().zip(self.packets.back()).map_or(0.0, |(start, p)| (p.at - start).max(0) as f64 / 1e6)
     }
 
     pub fn clear(&mut self) {
@@ -204,11 +209,25 @@ mod tests {
     fn ring_keeps_to_its_limits_and_starts_at_a_keyframe() {
         let mut ring = Ring { max_usec: 10_000_000, max_bytes: usize::MAX, ..Ring::default() };
         stream(60).into_iter().for_each(|p| ring.push(p));
-        assert!((7.9..=10.0).contains(&ring.seconds()), "{}", ring.seconds());
+        assert_eq!(ring.seconds(), 10.0);
         assert!(ring.packets[0].video && ring.packets[0].keyframe);
         assert_eq!(ring.bytes, ring.packets.iter().map(|p| p.data.len()).sum::<usize>());
         let mut ring = Ring { max_usec: i64::MAX, max_bytes: 50_000, ..Ring::default() };
         stream(60).into_iter().for_each(|p| ring.push(p));
         assert!(ring.bytes <= 50_000);
+    }
+
+    #[test]
+    fn length_of_a_full_ring_stands_still() {
+        let mut ring = Ring { max_usec: 10_000_000, max_bytes: usize::MAX, ..Ring::default() };
+        for p in stream(60) {
+            let at = p.at;
+            ring.push(p);
+            if at >= 10_000_000 {
+                assert_eq!(ring.seconds(), 10.0, "at {at}");
+                // No more than one group of two seconds is kept beyond it.
+                assert!(at - ring.packets[0].at <= 12_100_000, "at {at}");
+            }
+        }
     }
 }

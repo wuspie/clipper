@@ -537,7 +537,7 @@ impl Recorder {
 
     /// How many seconds before `until` the buffer starts, and what it shows, oldest first.
     fn timeline_until(&self, until: i64) -> (f64, Vec<Value>) {
-        let from = RING.lock().unwrap().as_ref().and_then(|r| r.packets.front().map(|p| p.at)).unwrap_or(until);
+        let from = RING.lock().unwrap().as_ref().and_then(Ring::start).unwrap_or(until);
         let ends = self.timeline.iter().skip(1).map(|(at, _)| *at).chain([until]);
         let ago = |at: i64| (until - at) as f64 / 1e6;
         let parts = self.timeline.iter().zip(ends).filter(|(_, end)| *end > from);
