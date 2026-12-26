@@ -485,7 +485,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "clipper"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "cpui",
  "cpui-desktop",
@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "clipper-rec"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "embed-resource",
  "serde",
