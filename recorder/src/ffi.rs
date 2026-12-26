@@ -126,6 +126,7 @@ unsafe extern "C" {
     pub fn obs_source_create(id: *const c_char, name: *const c_char, s: *mut obs_data, hk: *mut obs_data) -> *mut obs_source;
     pub fn obs_source_release(s: *mut obs_source);
     pub fn obs_source_get_width(s: *mut obs_source) -> u32;
+    pub fn obs_source_update(s: *mut obs_source, settings: *mut obs_data);
     pub fn obs_source_get_height(s: *mut obs_source) -> u32;
     pub fn obs_source_set_audio_mixers(s: *mut obs_source, mixers: u32);
     pub fn obs_source_set_muted(s: *mut obs_source, muted: bool);

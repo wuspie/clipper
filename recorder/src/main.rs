@@ -184,6 +184,29 @@ fn source(id: &str, name: &str, settings: Data) -> *mut obs_source {
 
 const GAME_CHANNEL: u32 = 2;
 
+// The ways of `monitor_capture` to take the screen.
+const SCREEN_AUTO: i64 = 0;
+const SCREEN_DXGI: i64 = 1;
+const SCREEN_WGC: i64 = 2;
+
+/// How to capture the screen on this build of Windows. Windows Graphics Capture, which OBS chooses
+/// by itself on laptops with two video cards, draws a yellow border around the screen, and it can
+/// be turned off only since build 20348: Windows 10 has no way to. Desktop duplication has none.
+fn screen_method(build: u32) -> i64 {
+    if build < 20348 { SCREEN_DXGI } else { SCREEN_AUTO }
+}
+
+fn windows_build() -> u32 {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    unsafe {
+        let mut version: OSVERSIONINFOW = std::mem::zeroed();
+        version.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
+        RtlGetVersion(&mut version);
+        version.dwBuildNumber
+    }
+}
+
 fn program_sound(window: &str) -> Data {
     Data::new().str("window", window).int("priority", 2)
 }
@@ -258,7 +281,6 @@ impl Layer {
     }
 }
 
-/// Draws a source small and reads it back, to tell a black picture from a live one.
 /// The buffer is as long as asked for; only this keeps it from taking the whole computer.
 fn half_of_memory() -> usize {
     #[link(name = "kernel32")]
@@ -269,6 +291,7 @@ fn half_of_memory() -> usize {
     if unsafe { GetPhysicallyInstalledSystemMemory(&mut kilobytes) } == 0 { 4 << 30 } else { kilobytes as usize * 512 }
 }
 
+/// Draws a source small and reads it back, to tell a black picture from a live one.
 struct Probe {
     target: *mut gs_texrender,
     stage: *mut gs_stagesurf,
@@ -351,6 +374,10 @@ struct Recorder {
     fps: u32,
     scene: *mut obs_scene,
     screen: Layer,
+    /// Desktop duplication was asked for and has not given a picture yet.
+    screen_untried: bool,
+    /// Since when it has been shown without one.
+    screen_empty: Option<Instant>,
     game: Option<ActiveGame>,
     probe: Probe,
     camera: Probe,
@@ -462,7 +489,25 @@ impl Recorder {
             game.mode = mode;
             self.game = Some(game);
         }
-        self.screen.show(mode == "screen" && !self.paused);
+        let shown = mode == "screen" && !self.paused;
+        self.screen.show(shown);
+        self.check_screen(shown);
+    }
+
+    /// Desktop duplication cannot take a screen that belongs to another video card. Such a screen
+    /// is captured with the border, as that is better than a black clip.
+    fn check_screen(&mut self, shown: bool) {
+        if !self.screen_untried {
+            return;
+        }
+        if self.screen.has_picture() {
+            self.screen_untried = false;
+        } else if !shown {
+            self.screen_empty = None;
+        } else if self.screen_empty.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(8) {
+            self.screen_untried = false;
+            unsafe { obs_source_update(self.screen.source, Data::new().int("method", SCREEN_WGC).0) };
+        }
     }
 
     fn status(&mut self) {
@@ -677,7 +722,8 @@ fn start(cfg: &Config) -> Result<Recorder, String> {
     let size = (cfg.width, cfg.height);
     unsafe {
         let scene = obs_scene_create(c"main".as_ptr());
-        let s = Data::new().str("monitor_id", &monitor).bool("capture_cursor", true);
+        let method = screen_method(windows_build());
+        let s = Data::new().str("monitor_id", &monitor).bool("capture_cursor", true).int("method", method);
         let screen = Layer::new(scene, source("monitor_capture", "screen", s), size).ok_or("there is no screen capture")?;
         obs_set_output_source(0, obs_scene_get_source(scene));
 
@@ -761,6 +807,8 @@ fn start(cfg: &Config) -> Result<Recorder, String> {
             fps: cfg.fps,
             scene,
             screen,
+            screen_untried: method == SCREEN_DXGI,
+            screen_empty: None,
             game: None,
             probe: Probe::new(64, 36),
             camera: Probe::new(1024, 576),
@@ -865,5 +913,17 @@ fn mute(channel: u32, on: bool) {
             obs_source_set_muted(s, on);
             obs_source_release(s);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_border_around_the_screen_on_windows_10() {
+        assert_eq!(screen_method(19045), SCREEN_DXGI);
+        assert_eq!(screen_method(22000), SCREEN_AUTO);
+        assert!(windows_build() >= 10240);
     }
 }
