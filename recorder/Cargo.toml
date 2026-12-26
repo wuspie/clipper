@@ -1,0 +1,18 @@
+[package]
+name = "clipper-rec"
+description = "Clipper Recorder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../build.rs"
+
+[build-dependencies]
+embed-resource = "3"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation", "Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_Threading",
+  "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging",
+] }

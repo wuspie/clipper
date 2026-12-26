@@ -1,0 +1,225 @@
+//! Settings and the list of clips, kept beside the program so the folder can be copied whole.
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::mp4::boxes;
+use crate::text as t;
+
+/// What the user said about a program, by the name of its file in lower case.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rule {
+    pub game: bool,
+    pub name: String,
+    /// `game`, `window` or `screen`; empty picks by itself.
+    pub method: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub hotkey: String,
+    pub folder: PathBuf,
+    /// Length of a clip whose text names none.
+    pub default_secs: u32,
+    /// Pictures along the buffer in the save window, and its start to drag; else a plain bar.
+    pub film: bool,
+    pub buffer_secs: u32,
+    pub quality: u8,
+    pub codec: String,
+    pub height: u32,
+    pub fps: u32,
+    pub monitor: String,
+    pub microphone: String,
+    pub games: BTreeMap<String, Rule>,
+    /// Look for new versions, and install them at the next start.
+    pub updates: bool,
+    /// A tag of `lang::ALL`; empty follows Windows.
+    pub lang: String,
+    /// Settings of other versions, which are written back as they are.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+        Config {
+            hotkey: "alt-f8".into(),
+            folder: home.join("Videos").join("Clipper"),
+            default_secs: 30,
+            film: true,
+            buffer_secs: 300,
+            quality: 1,
+            codec: "av1".into(),
+            height: 1080,
+            fps: 60,
+            monitor: String::new(),
+            microphone: String::new(),
+            games: BTreeMap::new(),
+            updates: true,
+            lang: String::new(),
+            rest: Map::new(),
+        }
+    }
+}
+
+pub fn base() -> PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
+}
+
+impl Config {
+    pub fn load() -> Config {
+        let path = base().join("clipper.json");
+        let Ok(text) = fs::read_to_string(&path) else { return Config::default() };
+        serde_json::from_str(&text).unwrap_or_else(|_| {
+            // Keep what could not be read, so that nothing the user set is lost.
+            let _ = fs::rename(&path, path.with_extension("broken.json"));
+            Config::default()
+        })
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let path = base().join("clipper.json");
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let temp = path.with_extension("tmp");
+        fs::write(&temp, text).and_then(|()| fs::rename(&temp, &path)).map_err(|e| t::config_not_saved(e))
+    }
+
+    /// Whether going from `old` needs the recorder started again.
+    /// Megabytes the recorder takes with a full buffer: usually, and in the busiest scenes. From
+    /// clips of Minecraft and Lethal Company: how much they took, and how that changes with the
+    /// quality, the size and the rest.
+    pub fn memory(&self) -> (u32, u32) {
+        /// What it takes with nothing in the buffer.
+        const ITSELF: f64 = 210.0;
+        let mbits = [10.0, 16.0, 25.0][usize::from(self.quality.min(2))];
+        let size = match self.height {
+            ..=720 => 0.55,
+            ..=1080 => 1.0,
+            _ => 1.45,
+        };
+        let rate = if self.fps <= 30 { 0.65 } else { 1.0 };
+        let codec = if self.codec == "h264" { 1.1 } else { 1.0 };
+        let most = mbits * size * rate * codec * 1e6 / 8.0 * f64::from(self.buffer_secs) / 1048576.0;
+        let round = |mb: f64| ((ITSELF + mb) / 10.0).round() as u32 * 10;
+        (round(most / 2.0), round(most))
+    }
+
+    pub fn needs_restart(&self, old: &Config) -> bool {
+        let key = |c: &Config| (c.buffer_secs, c.quality, c.codec.clone(), c.height, c.fps, c.monitor.clone(), c.microphone.clone());
+        key(self) != key(old)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub path: PathBuf,
+    pub title: String,
+    pub tags: Vec<String>,
+    /// Everything recorded in it, oldest first.
+    pub sources: Vec<String>,
+    pub secs: f64,
+    pub bytes: u64,
+    /// Local time, as `2026-12-25 22-30-15`.
+    pub time: String,
+    /// What other versions noted, which is written back as it is.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+pub fn load_clips() -> Vec<Clip> {
+    let text = fs::read_to_string(base().join("clips.jsonl")).unwrap_or_default();
+    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+pub fn add_clip(clip: &Clip) -> std::io::Result<()> {
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(base().join("clips.jsonl"))?;
+    writeln!(file, "{}", serde_json::to_string(clip)?)
+}
+
+/// Writes the whole list anew, so that at no moment there is half of one.
+pub fn save_clips(clips: &[Clip]) -> std::io::Result<()> {
+    let mut text = String::new();
+    for c in clips {
+        text += &serde_json::to_string(c)?;
+        text.push('\n');
+    }
+    let (file, new) = (base().join("clips.jsonl"), base().join("clips.jsonl.new"));
+    fs::write(&new, text)?;
+    fs::rename(new, file)
+}
+
+/// `text` as a part of a file name.
+pub fn file_name(text: &str) -> String {
+    let clean: String = text.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c }).collect();
+    let short: String = clean.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+    short.trim_matches([' ', '.']).to_owned()
+}
+
+/// What is in an MP4 file: seconds, and how many tracks of picture and of sound.
+pub fn inspect_mp4(path: &Path) -> Option<(f64, usize, usize)> {
+    let find = |data, name: &[u8]| boxes(data).into_iter().find(|(n, _)| *n == name).map(|(_, b)| b);
+    // The index comes first in our files, and may be followed by a large body.
+    let data = fs::read(path).ok()?;
+    let moov = find(&data, b"moov")?;
+    let head = find(moov, b"mvhd").filter(|h| h.first() == Some(&0))?;
+    let number = |at: usize| Some(f64::from(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?)));
+    let secs = number(16)? / number(12)?;
+    let kinds: Vec<&[u8]> = boxes(moov)
+        .into_iter()
+        .filter(|(n, _)| *n == b"trak")
+        .filter_map(|(_, t)| find(find(t, b"mdia")?, b"hdlr")?.get(8..12))
+        .collect();
+    let count = |kind: &[u8]| kinds.iter().filter(|k| **k == kind).count();
+    Some((secs, count(b"vide"), count(b"soun")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_follows_the_settings() {
+        let mut c = Config::default();
+        assert_eq!(c.memory(), (500, 780));
+        c.quality = 2;
+        assert_eq!(c.memory(), (660, 1100));
+        c.fps = 30;
+        assert!(c.memory().0 < 660);
+    }
+
+    #[test]
+    fn names_are_safe_for_files() {
+        assert_eq!(file_name("a/b: \"c\"?  д."), "a b c д");
+    }
+
+    /// Checks a clip made by the recorder: `CLIP=file cargo test real_clip -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_clip() {
+        let (secs, video, audio) = inspect_mp4(Path::new(&std::env::var("CLIP").unwrap())).unwrap();
+        assert!(secs > 3.0 && (video, audio) == (1, 4), "{secs} {video} {audio}");
+    }
+
+    #[test]
+    fn old_settings_load_with_new_fields() {
+        let c: Config = serde_json::from_str(r#"{"hotkey":"f8"}"#).unwrap();
+        assert_eq!((c.hotkey.as_str(), c.default_secs), ("f8", 30));
+    }
+
+    #[test]
+    fn what_is_not_known_is_written_back() {
+        let clip = r#"{"path":"a.mp4","title":"","tags":[],"sources":[],"secs":1.0,"bytes":1,"time":"","events":[{"at":1.0,"kind":"death"}]}"#;
+        let c: Clip = serde_json::from_str(clip).unwrap();
+        assert_eq!(serde_json::to_string(&c).unwrap(), clip);
+        let c: Config = serde_json::from_str(r#"{"disabled":["a.js"]}"#).unwrap();
+        assert!(serde_json::to_string(&c).unwrap().contains(r#""disabled":["a.js"]"#));
+        assert!(Config::default().rest.is_empty());
+    }
+}

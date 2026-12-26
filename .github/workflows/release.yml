@@ -1,0 +1,78 @@
+# A tag such as v2 makes a draft of the release Clipper v2, which is published by hand. Started by
+# hand, without a tag, it does the same but for the draft: the files are at the bottom of the run.
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: '1.99.0'
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        # Windows PowerShell, as build.ps1 is run by hand.
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the version
+        run: |
+          $version = [regex]::Match([IO.File]::ReadAllText("$PWD\Cargo.toml"), '(?m)^version = "(\d+)\.0\.0"').Groups[1].Value
+          if (-not $version) { throw 'No version in Cargo.toml' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "The tag is $env:GITHUB_REF_NAME, but Cargo.toml has version $version" }
+          "Clipper v$version"
+
+      - name: Install Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build and sign
+        env:
+          CLIPPER_UPDATE_KEY: ${{ secrets.CLIPPER_UPDATE_KEY }}
+        run: .\build.ps1 -Release
+
+      # The license of OBS asks for them beside the programs.
+      - name: Add the sources of OBS
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $file = "$PWD\dist\OBS-Studio-33.0.3-Sources.tar.gz"
+          Invoke-WebRequest 'https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Sources.tar.gz' -OutFile $file -UseBasicParsing
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne '784879e4ce0c5cc69a34bb6ae0ed7f0a7c5fad59950ba04c3b43614f1df41a0c') { throw 'Wrong checksum of the sources of OBS' }
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release
+          path: |
+            dist/Clipper-v*.zip
+            dist/update.txt
+            dist/OBS-Studio-*-Sources.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  # Apart from the build, so that no code of the libraries runs where the repository can be written.
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh run download "$GITHUB_RUN_ID" --name release --dir release
+      - run: gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "Clipper $GITHUB_REF_NAME" --generate-notes

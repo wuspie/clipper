@@ -1,0 +1,572 @@
+//! Trimming a clip that is already saved: the dialog with its pictures and two grips. What is
+//! between them becomes a clip of its own, and the one it is from stays as it is.
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use cpui::{Bitmap, CursorIcon, IconName, Key, Path as Line, Rect, Sizing, StrokeStyle, Ui};
+
+use crate::config::{self, Clip};
+use crate::film::{self, Frame};
+use crate::frames::{Reader, Source};
+use crate::glow::Selection;
+use crate::look::{self, BLACK, HANDLE, RAISED, SOFT, WHITE};
+use crate::mp4::Movie;
+use crate::panel::field;
+use crate::text as t;
+use crate::{Clipper, Message, clips, nlu, system};
+
+const DIALOG: &str = "trim";
+/// The strip of pictures. The grips are beside it.
+const HEIGHT: f32 = 40.0;
+const OUT: f32 = 4.0;
+/// The picture at the grip moved last, and how many times finer it is decoded.
+const LARGE: (f32, f32) = (384.0, 216.0);
+const FINE: f32 = 1.5;
+const SHORTEST: f64 = 1.0;
+/// Less than a frame: what is shown at the end is the last frame that stays.
+const BEFORE: f64 = 0.004;
+
+/// A time that can be typed.
+#[derive(Default)]
+struct Typed {
+    text: String,
+    selection: Selection,
+    /// It has the keyboard, and shows what is typed and not what is set.
+    open: bool,
+}
+
+pub struct Trim {
+    path: PathBuf,
+    /// Filled on another thread, as a disk may be asleep.
+    loading: Arc<Mutex<Option<Result<Movie, String>>>>,
+    movie: Option<Arc<Movie>>,
+    reader: Reader,
+    frames: Vec<Frame>,
+    /// The strip, and the width it was made for.
+    strip: Option<(f32, Bitmap)>,
+    /// How many pictures were asked for it.
+    cells: usize,
+    large: Option<Bitmap>,
+    from: f64,
+    to: f64,
+    /// Whether the end was moved last, and not the start.
+    end: bool,
+    /// The start and the end in figures.
+    typed: [Typed; 2],
+    /// By which point from the cut a grip is held.
+    grip: Option<f32>,
+    working: bool,
+    error: Option<String>,
+}
+
+impl Trim {
+    /// Whether the new clip is being written.
+    pub fn working(&self) -> bool {
+        self.working
+    }
+
+    fn new(path: PathBuf, waker: cpui::Waker) -> Trim {
+        let loading = Arc::new(Mutex::new(None));
+        let (to, from) = (loading.clone(), path.clone());
+        std::thread::spawn(move || {
+            let loaded = Movie::open(&from);
+            *to.lock().unwrap() = Some(loaded);
+        });
+        let reader = Reader::start(&path, ((LARGE.0 * FINE) as usize, (LARGE.1 * FINE) as usize), move || waker.wake());
+        Trim { path, loading, movie: None, reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, from: 0.0, to: 0.0, end: false, grip: None, working: false, error: None }
+    }
+
+    fn load(&mut self, ui: &mut Ui<'_>) {
+        if self.movie.is_some() || self.error.is_some() {
+            return;
+        }
+        match self.loading.lock().unwrap().take() {
+            Some(Ok(movie)) => {
+                self.to = movie.secs;
+                self.movie = Some(Arc::new(movie));
+            }
+            Some(Err(e)) => self.error = Some(t::cannot_trim(e)),
+            None => ui.request_repaint_after(Duration::from_millis(50)),
+        }
+    }
+
+    /// Moves the start to the keyframe nearest to `at`, or the end to that second.
+    fn set(&mut self, at: f64) {
+        let Some(movie) = &self.movie else { return };
+        if self.end {
+            // The very end is seldom at a whole second.
+            let at = if at > movie.secs - 0.5 { movie.secs } else { at.round() };
+            self.to = at.max(self.from + SHORTEST).min(movie.secs);
+        } else {
+            let keys = movie.keys.iter().copied().filter(|k| *k <= self.to - SHORTEST);
+            self.from = keys.min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs())).unwrap_or(self.from);
+        }
+    }
+
+    /// Moves what was moved last by one step.
+    fn step(&mut self, on: bool) {
+        let Some(movie) = &self.movie else { return };
+        let at = match (self.end, on) {
+            (true, true) => self.to.floor() + 1.0,
+            (true, false) => self.to.ceil() - 1.0,
+            (false, true) => movie.keys.iter().copied().find(|k| *k > self.from + 1e-6).unwrap_or(self.from),
+            (false, false) => movie.keys.iter().copied().rfind(|k| *k < self.from - 1e-6).unwrap_or(self.from),
+        };
+        self.set(at);
+    }
+
+    /// Whether there is less between the grips than in the clip.
+    fn changed(&self) -> bool {
+        self.movie.as_ref().is_some_and(|m| self.from > m.keys[0] + 1e-6 || self.to < m.secs - 1e-6)
+    }
+
+    /// Returns whether to save, and whether to open the clip.
+    fn show(&mut self, ui: &mut Ui<'_>) -> (bool, bool) {
+        self.load(ui);
+        // While a time is typed, they move its caret.
+        if !self.working && !self.typed.iter().any(|t| t.open) {
+            for (key, on) in [(Key::Left, false), (Key::Right, true)] {
+                if ui.take_key(key) {
+                    self.step(on);
+                }
+            }
+        }
+        let (mut save, mut open) = (false, false);
+        ui.column().w_fill().gap(12).children(|ui| {
+            self.picture(ui);
+            self.strip(ui);
+            ui.row().w_fill().h(32).gap(8).items_center().children(|ui| {
+                if let Some(e) = &self.error {
+                    ui.text(e).text_sm().w_fill().truncate();
+                } else if self.movie.is_some() {
+                    self.time(ui, false);
+                    self.time(ui, true);
+                    ui.spacer();
+                    ui.text(t::will_stay(nlu::clock_text(self.to - self.from))).text_sm().tabular_nums(true).text_color(SOFT);
+                } else {
+                    ui.text(t::reading()).text_sm().muted();
+                }
+            });
+            ui.text(t::trim_hint()).text_sm().line_height(look::SMALL_LINE).muted();
+            ui.row().w_fill().gap(8).children(|ui| {
+                open = ui.button(t::open_clip()).icon(IconName::Play).ghost().clicked();
+                ui.spacer();
+                if ui.button(t::cancel()).ghost().clicked() {
+                    ui.close_dialog(DIALOG);
+                }
+                let name = if self.working { t::trimming() } else { t::save_copy() };
+                save = ui.button(name).primary().disabled(self.working || !self.changed()).clicked();
+            });
+        });
+        (save, open)
+    }
+
+    /// The start or the end in figures, to type another.
+    fn time(&mut self, ui: &mut Ui<'_>, end: bool) {
+        let name = if end { t::end() } else { t::start() };
+        let shown = nlu::clock_text(if end { self.to } else { self.from });
+        let typed = &mut self.typed[usize::from(end)];
+        if !typed.open {
+            typed.text = shown;
+        }
+        ui.text(name).text_sm().text_color(if self.end == end { WHITE } else { SOFT });
+        let input = ui.row().w(76).children(|ui| field(ui, &mut typed.text, &mut typed.selection, name, None, false));
+        let was = std::mem::replace(&mut typed.open, input.focused());
+        if input.focused() && !was {
+            self.end = end;
+            let all = 0..typed.text.len();
+            ui.select_text(&input, all);
+            ui.request_repaint();
+        }
+        if input.submitted() || (was && !input.focused()) {
+            let at = seconds(&typed.text);
+            typed.open = false;
+            if input.submitted() {
+                // The arrows are for the grips again.
+                ui.clear_focus();
+            }
+            if let (Some(at), false) = (at, self.working) {
+                let last = std::mem::replace(&mut self.end, end);
+                self.set(at);
+                // Leaving it by taking the other grip or time does not take that back.
+                self.end = if input.submitted() { end } else { last };
+            }
+            ui.request_repaint();
+        }
+    }
+
+    fn picture(&mut self, ui: &mut Ui<'_>) {
+        if self.error.is_some() && self.movie.is_none() {
+            return;
+        }
+        if self.movie.is_some() {
+            self.reader.show(if self.end { self.to - BEFORE } else { self.from });
+        }
+        if let Some(frames) = self.reader.take_strip() {
+            (self.frames, self.strip) = (frames, None);
+        }
+        if let Some((size, grey)) = self.reader.take_large() {
+            self.large = film::picture(&self.frames, size, &grey);
+        }
+        if self.reader.failed() && self.large.is_none() {
+            ui.text(t::no_frames()).text_sm().muted();
+            return;
+        }
+        let name = if self.end { t::last_frame() } else { t::first_frame() };
+        ui.row().w_fill().justify_center().children(|ui| {
+            // Its place is kept while the picture is on its way.
+            ui.stack().size(LARGE.0, LARGE.1).bg(RAISED).rounded(8).children(|ui| {
+                let Some(large) = &self.large else { return };
+                ui.image(large).size(LARGE.0, LARGE.1).alt(name);
+                ui.row().fill().items_end().p(8).children(|ui| {
+                    ui.row().h(22).px(8).items_center().bg(BLACK.alpha(0.78)).rounded(7).children(|ui| {
+                        ui.text(name).text_size(13).font_semibold();
+                    });
+                });
+            });
+        });
+    }
+
+    fn strip(&mut self, ui: &mut Ui<'_>) {
+        let secs = self.movie.as_ref().map_or(0.0, |m| m.secs);
+        let place = |t: f64, w: f32| if secs > 0.0 { HANDLE + (t / secs) as f32 * (w - 2.0 * HANDLE) } else { HANDLE };
+        let (from, to, end, ready) = (self.from, self.to, self.end, secs > 0.0);
+        let area = ui.stack().w_fill().h(HEIGHT + 2.0 * OUT).children(|ui| {
+            ui.row().fill().px(HANDLE).py(OUT).children(|ui| match &self.strip {
+                Some((w, strip)) => drop(ui.image(strip).size(*w, HEIGHT)),
+                None => ui.row().fill().bg(RAISED).rounded(film::RADIUS).children(|_| {}),
+            });
+            ui.canvas(Sizing::FILL, Sizing::FILL).track_pointer().aria_label(t::clip_part()).paint(|p| {
+                let w = p.size().0;
+                // It has no size yet on the first frame.
+                if !ready || w <= 2.0 * HANDLE {
+                    return;
+                }
+                let lit = p.response().hovered() || p.response().pressed();
+                let (left, right) = (place(from, w), place(to, w));
+                let r = film::RADIUS;
+                p.rounded(Rect::new(HANDLE, OUT, left - HANDLE, HEIGHT), [r, 0.0, 0.0, r], BLACK.alpha(0.68));
+                p.rounded(Rect::new(right, OUT, w - HANDLE - right, HEIGHT), [0.0, r, r, 0.0], BLACK.alpha(0.68));
+                let mut frame = Line::new();
+                frame.rounded_rect(Rect::new(left - HANDLE / 2.0, OUT + 1.0, right - left + HANDLE, HEIGHT - 2.0), r - 1.0);
+                p.stroke_path(&frame, StrokeStyle::new(2.0), WHITE);
+                for x in [left - HANDLE / 2.0, right + HANDLE / 2.0] {
+                    look::grip(p, (x, OUT + HEIGHT / 2.0), HEIGHT + 2.0 * OUT - 4.0, lit, (x > right) == end);
+                }
+            })
+        });
+        let (x0, w) = (area.rect().x, area.rect().w);
+        let inner = w - 2.0 * HANDLE;
+        if !ready || inner <= 0.0 {
+            return;
+        }
+        if self.cells == 0
+            && let Some(movie) = &self.movie
+        {
+            self.cells = film::cells(inner, HEIGHT);
+            // At keyframes, which are decoded at once.
+            let near = |t: f64| movie.keys.iter().copied().min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs())).unwrap_or(t);
+            let middle = |i: usize| secs * (i as f64 + 0.5) / self.cells as f64;
+            self.reader.fill((0..self.cells).map(|i| (secs - middle(i), near(middle(i)))).collect());
+        }
+        if self.strip.as_ref().is_none_or(|s| s.0 != inner) && !self.frames.is_empty() {
+            self.strip = film::strip(&self.frames, secs, inner, HEIGHT).map(|b| (inner, b));
+            ui.request_repaint();
+        }
+        if self.working {
+            return;
+        }
+        if area.hovered() || area.pressed() {
+            ui.set_cursor(CursorIcon::ResizeHorizontal);
+        }
+        let pointer = ui.pointer().map(|p| p.0 - x0);
+        if !area.pressed() {
+            self.grip = None;
+            return;
+        }
+        let Some(x) = pointer else { return };
+        let (left, right) = (place(from, w), place(to, w));
+        let grip = *self.grip.get_or_insert_with(|| {
+            // Taken by a grip it does not jump; elsewhere the nearer one comes to the pointer.
+            self.end = (x - right).abs() < (x - left).abs();
+            let cut = if self.end { right } else { left };
+            let held = if self.end { right..right + HANDLE } else { left - HANDLE..left };
+            if held.contains(&x) { x - cut } else { 0.0 }
+        });
+        let was = (self.from, self.to);
+        self.set((f64::from((x - grip - HANDLE) / inner) * secs).clamp(0.0, secs));
+        if was != (self.from, self.to) {
+            ui.request_repaint();
+        }
+    }
+}
+
+/// `1:05`, `65` or `1:05,5` in seconds.
+fn seconds(text: &str) -> Option<f64> {
+    let text = text.trim().replace(',', ".");
+    let (minutes, rest) = text.split_once(':').unwrap_or(("0", &text));
+    let plain = |t: &str| t.starts_with(|c: char| c.is_ascii_digit()) && t.chars().all(|c| c.is_ascii_digit() || c == '.');
+    if !plain(minutes) || !plain(rest) {
+        return None;
+    }
+    Some(f64::from(minutes.parse::<u32>().ok()?) * 60.0 + rest.parse::<f64>().ok()?)
+}
+
+/// Makes the part of `clip` a clip with a file of its own beside it.
+fn cut(movie: &Movie, clip: &Clip, from: f64, to: f64) -> Result<Clip, String> {
+    let stem = clip.path.file_stem().unwrap_or_default().to_string_lossy();
+    let path = clips::free_path(&clip.path, &stem, |_| false);
+    let (secs, bytes) = movie.cut(from, to, &path)?;
+    // Out of a few of its last moments. Only a picture for the list, which may as well be the old one.
+    let moments = [1.0, 4.0, 7.0, 10.0, 13.0].into_iter().filter(|ago| *ago <= secs);
+    let frames: Vec<Frame> = Source::start(&path).map(|mut s| moments.map_while(|ago| s.frame(secs - ago, secs)).collect()).unwrap_or_default();
+    match film::face(&frames, secs) {
+        Some(face) => drop(film::save_face(&path, &face)),
+        None => film::copy_face(&clip.path, &path),
+    }
+    // What is known of moments of the whole clip does not fit its part.
+    Ok(Clip { path, secs, bytes, rest: Default::default(), ..clip.clone() })
+}
+
+impl Clipper {
+    pub fn open_trim(&mut self, ui: &mut Ui<'_>, path: PathBuf) {
+        self.library.trim = Some(Trim::new(path, ui.waker()));
+        ui.open_dialog(DIALOG);
+    }
+
+    pub fn trim_dialog(&mut self, ui: &mut Ui<'_>) {
+        let Some(mut trim) = self.library.trim.take() else {
+            // It is done.
+            if ui.is_dialog_open(DIALOG) {
+                ui.close_dialog(DIALOG);
+            }
+            return;
+        };
+        let (save, open) = ui.dialog(DIALOG).title(t::trim_title()).children(|ui| trim.show(ui)).unwrap_or_default();
+        if open && !system::open(&trim.path, "open", "") {
+            trim.error = Some(t::clip_not_opened().into());
+        }
+        // As it is by now: it could be renamed since, but not while the dialog is open.
+        let clip = self.clips.iter().find(|c| c.path == trim.path);
+        if let (true, Some(clip), Some(movie)) = (save, clip, &trim.movie) {
+            (trim.working, trim.error) = (true, None);
+            let (clip, movie) = (clip.clone(), movie.clone());
+            let (from, to, post, waker) = (trim.from, trim.to, self.post.clone(), ui.waker());
+            std::thread::spawn(move || {
+                let result = cut(&movie, &clip, from, to);
+                let _ = post.send(Message::Trimmed(clip.path, result));
+                waker.wake();
+            });
+        }
+        // Closed while it works, it goes on without the dialog.
+        if ui.is_dialog_open(DIALOG) {
+            self.library.trim = Some(trim);
+        }
+    }
+
+    pub fn on_trimmed(&mut self, from: &Path, result: Result<Clip, String>) {
+        let dialog = self.library.trim.as_mut().filter(|t| t.working && t.path == from);
+        match result {
+            Ok(clip) => {
+                if dialog.is_some() {
+                    self.library.trim = None;
+                }
+                if let Err(e) = config::add_clip(&clip) {
+                    self.panel.error = Some(t::trimmed_not_listed(e));
+                }
+                self.clips.push(clip);
+            }
+            Err(e) => {
+                let e = t::not_trimmed(e);
+                match dialog {
+                    Some(t) => (t.working, t.error) = (false, Some(e)),
+                    None => self.panel.error = Some(e),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::panel::Page;
+    use cpui_test::{Harness, Role, Setup};
+
+    struct Host(Clipper);
+    impl cpui::App for Host {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            while let Ok(Message::Trimmed(from, result)) = self.0.messages.try_recv() {
+                self.0.on_trimmed(&from, result);
+            }
+            self.0.panel_ui(ui);
+        }
+    }
+
+    /// Opens the dialog for a clip in its first frame.
+    struct Opening(Host, Option<PathBuf>);
+    impl cpui::App for Opening {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if let Some(clip) = self.1.take() {
+                self.0.0.open_trim(ui, clip);
+            }
+            self.0.ui(ui);
+        }
+    }
+
+    /// Frames until `done`, while other threads work.
+    fn wait(h: &mut Harness<Host>, done: impl Fn(&Clipper) -> bool) {
+        for _ in 0..200 {
+            h.frame();
+            if done(&h.app.0) {
+                h.settle();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("it takes too long");
+    }
+
+    #[test]
+    fn a_clip_is_trimmed_into_another() {
+        let dir = std::env::temp_dir().join(format!("clipper-trim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("2026-12-25 22-30-15 Клатч.mp4");
+        crate::mp4::tests::sample_file(&path, 20);
+        let whole = std::fs::read(&path).unwrap();
+        let mut app = Clipper::new(None, true);
+        app.clips = vec![Clip { path: path.clone(), title: "Клатч".into(), tags: vec!["ace".into()], sources: vec!["Minecraft".into()], secs: 20.0, bytes: 1, time: "2026-12-25 22-30-15".into(), rest: [("events".to_owned(), "x".into())].into_iter().collect(), ..Clip::default() }];
+        app.panel.page = Page::Clips;
+        let mut h = Harness::with(Setup::new().size(760.0, 720.0), Host(app));
+        h.click(Role::Button, "Действия с клипом");
+        h.click(Role::MenuItem, "Обрезать…");
+        wait(&mut h, |a| a.library.trim.as_ref().is_some_and(|t| t.movie.is_some()));
+        let range = |h: &Harness<Host>| h.app.0.library.trim.as_ref().map(|t| (t.from, t.to)).unwrap();
+        assert_eq!((range(&h), h.app.0.library.trim.as_ref().unwrap().changed()), ((0.0, 20.0), false));
+
+        // The start goes by keyframes, two seconds apart, and the end by seconds.
+        h.key(Key::Right);
+        h.key(Key::Right);
+        h.key(Key::Left);
+        assert_eq!(range(&h), (2.0, 20.0));
+        let strip = h.all(Role::Canvas).into_iter().chain(h.all(Role::Image)).find(|e| e.name() == Some("Часть клипа")).unwrap().rect();
+        let (inner, y) = (strip.w - 2.0 * HANDLE, strip.y + strip.h / 2.0);
+        let x = |t: f32| strip.x + HANDLE + t / 20.0 * inner;
+        // Held by its middle, the grip of the end does not jump.
+        let half = HANDLE / 2.0;
+        h.press_at((x(20.0) + half, y));
+        assert_eq!(range(&h), (2.0, 20.0));
+        h.move_to((x(15.0) + half, y));
+        h.release_at((x(15.0) + half, y));
+        assert_eq!(range(&h), (2.0, 15.0));
+        h.key(Key::Left);
+        assert_eq!(range(&h), (2.0, 14.0));
+        // A press between them brings the nearer one, and they do not pass each other.
+        h.click_at((x(6.7), y));
+        assert_eq!(range(&h), (6.0, 14.0));
+        h.drag_at((x(6.0) - half, y), (x(19.0), y));
+        assert_eq!(range(&h), (12.0, 14.0));
+        h.drag_at((x(12.0) - half, y), (x(6.0) - half, y));
+
+        // Typed, each goes where it can; what is no time changes nothing.
+        let enter = |h: &mut Harness<Host>, name: &str, text: &str| {
+            h.click(Role::TextInput, name);
+            h.shortcut(cpui::Shortcut::command('a'));
+            h.type_text(text);
+            h.key(Key::Enter);
+        };
+        enter(&mut h, "Конец", "0:17");
+        assert_eq!(range(&h), (6.0, 17.0));
+        h.key(Key::Left);
+        assert_eq!(range(&h), (6.0, 16.0));
+        enter(&mut h, "Начало", "7,4");
+        assert_eq!(range(&h), (8.0, 16.0));
+        enter(&mut h, "Начало", "потом");
+        enter(&mut h, "Конец", "9:99");
+        assert_eq!(range(&h), (8.0, 20.0));
+        // Left for the other one without Enter, it counts too, and in it the arrows move the caret.
+        h.click(Role::TextInput, "Конец");
+        h.shortcut(cpui::Shortcut::command('a'));
+        h.type_text("14");
+        h.click(Role::TextInput, "Начало");
+        h.key(Key::Left);
+        assert_eq!((range(&h), h.app.0.library.trim.as_ref().unwrap().end), ((8.0, 14.0), false));
+        h.shortcut(cpui::Shortcut::command('a'));
+        h.type_text("0:06");
+        h.key(Key::Enter);
+
+        h.click(Role::Button, "Сохранить копию");
+        wait(&mut h, |a| a.clips.len() == 2);
+        let c = &h.app.0.clips[1];
+        assert_eq!((c.path.clone(), c.secs, c.title.as_str(), &c.tags), (dir.join("2026-12-25 22-30-15 Клатч (2).mp4"), 8.0, "Клатч", &vec!["ace".to_owned()]));
+        assert!(c.rest.is_empty());
+        assert_eq!(c.bytes, std::fs::metadata(&c.path).unwrap().len());
+        assert!(h.find(Role::Button, "Отмена").is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), whole);
+
+        // What cannot be read says so and is not saved.
+        std::fs::write(&path, "x").unwrap();
+        h.app.0.clips.pop();
+        h.frame();
+        h.click(Role::Button, "Действия с клипом");
+        h.click(Role::MenuItem, "Обрезать…");
+        wait(&mut h, |a| a.library.trim.as_ref().is_some_and(|t| t.error.is_some()));
+        h.click(Role::Button, "Отмена");
+        assert!(h.app.0.library.trim.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn times_are_understood() {
+        assert_eq!(["1:05", "65", " 0:07,5 ", "2.5"].map(seconds), [Some(65.0), Some(65.0), Some(7.5), Some(2.5)]);
+        assert_eq!(["", ":", "1:", "a", "-3", "1:2:3", "1.5:00", "+1"].map(seconds), [None; 8]);
+    }
+
+    /// The dialog as it is with a clip of a minute.
+    pub fn example(frames: Vec<Frame>, end: bool) -> Trim {
+        let path = std::env::temp_dir().join(format!("clipper-example-{}.mp4", std::process::id()));
+        crate::mp4::tests::sample_file(&path, 60);
+        let movie = Movie::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let large = (!frames.is_empty()).then(|| (0..576 * 324).map(|i| (i / 576 * 200 / 324 + i % 576 / 12) as u8).collect());
+        let reader = Reader::still((576, 324), large, frames);
+        let loading = Arc::default();
+        Trim { path, loading, to: 48.0, from: 14.0, movie: Some(Arc::new(movie)), reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, end, grip: None, working: false, error: None }
+    }
+
+    /// Shows a real clip with the recorder's program and its libraries, which are looked for in
+    /// `engine` beside the tests, and draws it into `OUT`: `CLIP=file OUT=folder cargo test real_frames -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_frames() {
+        let [clip, out] = ["CLIP", "OUT"].map(|v| PathBuf::from(std::env::var(v).unwrap()));
+        let movie = Movie::open(&clip).unwrap();
+        let mut source = Source::start(&clip).unwrap();
+        let size = (576, 324);
+        // Forth and back, at keyframes and just before them.
+        let key = movie.keys[movie.keys.len() / 2];
+        for (i, at) in [0.0, key, key - BEFORE, key + 1.0, key + 1.5, movie.secs - BEFORE, 1.0].into_iter().enumerate() {
+            let began = std::time::Instant::now();
+            let grey = source.grey(at, size).unwrap();
+            println!("{at:.3} {:?}", began.elapsed());
+            std::fs::write(out.join(format!("frame-{i}-{at:.3}.grey")), grey).unwrap();
+        }
+        // And the dialog itself, once all its pictures are there.
+        let mut app = Clipper::new(None, true);
+        app.clips = Vec::new();
+        app.panel.page = Page::Clips;
+        let mut target = cpui::Offscreen::with_fonts(760.0, 720.0, 1.5, &look::fonts()).unwrap();
+        let mut ctx = cpui::Context::new(look::theme());
+        let mut host = Opening(Host(app), Some(clip));
+        for _ in 0..300 {
+            ctx.frame(&mut target, &mut host);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let trim = host.0.0.library.trim.as_ref().unwrap();
+        assert!(!trim.reader.failed() && trim.large.is_some() && trim.strip.is_some() && trim.frames.len() == trim.cells);
+        let s = target.snapshot();
+        let bytes: Vec<u8> = s.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
+        std::fs::write(out.join(format!("trim-real-{}x{}.bgra", s.width, s.height)), bytes).unwrap();
+    }
+}

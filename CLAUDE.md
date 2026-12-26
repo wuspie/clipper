@@ -1,0 +1,135 @@
+# Clipper
+
+Clipper is a Windows program in Rust that keeps the last minutes of the screen or the game in memory and saves
+them as a clip on a hotkey. It is two processes: the **app** (`clipper.exe`) lives in the tray, tells games from other
+programs, and draws the save window, the clip list, the settings and the **Doctor**, which checks everything a clip
+depends on; the **recorder** (`clipper-rec.exe`) captures and encodes with libobs into a buffer in memory. The app
+starts the recorder, talks to it in lines of JSON, and starts it again when it ends or goes silent. The built folder
+`dist/Clipper` is portable: settings, clip list, thumbnails and logs live inside it.
+
+## Workflow
+
+- A step is one logical change. After each step run `cargo test` from the root; it builds and tests both crates.
+- `build.ps1` makes the release build and assembles `dist/Clipper`. It cannot replace the programs while Clipper runs
+  from there, so it is run only when the user asks for it or has closed Clipper. `build.ps1 -Release` does not touch
+  `dist/Clipper`: it assembles the clean folder `dist/release/Clipper` and packs it into `dist/Clipper-v<version>.zip`.
+  Only this archive is given to others, as `dist/Clipper` holds the user's data.
+- Behaviour that can be tested without a screen or a recorder gets a test in the `tests` module of its file; the save
+  window is driven through `cpui_test::Harness` (`app/src/popup.rs`).
+- Six tests are ignored by default and run by name with `-- --ignored`:
+  - `pictures` draws every screen as raw BGRA into the folder in `OUT`; use it to look at a change of the interface.
+    `TAG` is the language, such as `de`.
+  - `real_clip` checks the clip in `CLIP`: one video track and four of sound.
+  - `real_cut` cuts the middle third of the clip in `CLIP` into the new file `OUT`.
+  - `real_frames` decodes pictures of the clip in `CLIP` and draws the trim dialog with them into the folder `OUT`. It
+    needs `clipper-rec.exe` and the DLLs of OBS in `target/debug/deps/engine/bin/64bit`.
+  - `tray_right_click` puts an icon in the tray for a moment and checks that its right click still reaches Clipper.
+  - `files_are_recycled` leaves a file in the recycle bin.
+- What a user can notice (a key, a setting, what the save window understands) is updated in `README.md` in the same
+  step if it tells of it.
+- Commit only when the user asks, and only what builds and passes the tests; one step is one commit. Push only when the
+  user asks.
+- Commit subjects are short imperative English sentences in sentence case without a trailing period.
+
+## Language
+
+- `CLAUDE.md`, code comments and test names are English. `README.md` is English too: short, for those who see
+  Clipper for the first time. It is copied into `dist/Clipper`. The comments and messages of `build.ps1` are English.
+- Text the user sees is in `app/src/text.rs`, in all five languages (English, Russian, Spanish, Brazilian Portuguese,
+  German): a new one is added there in each and used as `t::name()`. The recorder sends its errors in English, and
+  `text::told` translates them. Tests run in Russian unless they call `lang::choose`.
+- In chat, answer in the language the user writes in.
+- Comments and docs describe the current behaviour and the reason for it, not its history: no "previously…",
+  "used to…" or "now…". Compatibility notes are the exception: say what older data is handled and why.
+
+## Do not run
+
+- Never stop, restart or replace a running `clipper.exe` or `clipper-rec.exe` (also not through `clipper.exe --quit`):
+  the user records with it, and the buffer is lost with the process. Ask the user to close it.
+- Never edit or delete `clipper.json`, `clips.jsonl`, `thumbs/` or `logs/` in `dist/Clipper`, nor the clips themselves:
+  they are the user's data. `logs/recorder.log` may be read to diagnose the recorder.
+- Never edit `vendor/`: it is the downloaded OBS and its sources, kept to read and to copy from.
+
+## Contracts
+
+- **Commands and events.** `Command` in `recorder/src/main.rs` is what the app sends (`scene`, `mark`, `save`, `drop`,
+  `pause`, `quit`); `Event` and `Status` in `app/src/recorder.rs` are what the recorder's `emit` calls report. The app
+  silently skips an event it cannot read, so a change of either side changes both.
+- **Recorder settings.** They go as JSON in the first argument: `spawn` in `app/src/recorder.rs` writes them, `Config` in
+  `recorder/src/main.rs` reads them. A setting added there is also added to `Config::needs_restart`.
+- **Heartbeat.** The recorder reports a status every second, and the app restarts it after 30 seconds of silence, so
+  nothing may block the recorder's main loop for long. It exits when its stdin closes.
+- **The moment of a clip.** A clip ends when the hotkey is pressed, not when it is confirmed: `mark` is sent before
+  anything else is done, and `save` or `drop` follows with the same `id`.
+- **Saved data.** `clipper.json` and `clips.jsonl` of older versions must still load. `Config` fills missing fields with
+  defaults; `Clip` does not, and a line that cannot be read is dropped from the list, so a new field of `Clip` needs
+  `#[serde(default)]`. Both keep in `rest` the fields they do not know and write them back, so that a file
+  shared with another version loses nothing.
+- **Languages.** The tags in `lang::ALL` are written in settings, so they stay.
+- **Trimming.** `app/src/mp4.rs` reads only what the recorder's muxer writes: an unfragmented file, one sample
+  description per track, an edit list of an optional gap and one stretch. A change of the muxer's arguments is checked
+  with `real_cut`. A cut leaves out `udta`, as chapters there are of the whole clip.
+- **Pictures of a clip.** `clipper-rec.exe --frames <clip>` is a process of its own beside the one that records. It
+  answers each line of JSON (`at`, `w`, `h`) with the size and the brightness in binary: `recorder/src/frames.rs` writes
+  what `Source` in `app/src/frames.rs` reads. The file of a clip that is unfolded is open only while its picture is
+  asked for, as an open file cannot be renamed or removed.
+- **Sound tracks.** The order is mix, game, microphone, Discord, in `TRACKS`, `PEAKS` and the mixer bits of the recorder
+  and in the app's `sound`.
+- **Version.** It is one whole number, and each release adds one: v1, v2, v3. It is the first number of `version` in the
+  root `Cargo.toml`, the other two stay 0, and both crates take it from there. Shown as `v1`.
+- **Updates.** A release on GitHub has the tag `v2` and the files `Clipper-v2.zip` and `update.txt`, which `Write-Update` in
+  `build.ps1` writes and `read_release` in `app/src/update.rs` reads. Versions that are out there find, check and install
+  the next one with their own code, so these names, the format, the key in `app/assets/update.pub`, the folder `Clipper`
+  in the archive and the places of `clipper.exe` and `clipper-rec.exe` in it stay. An update replaces whatever lies at the
+  top of the archive except the names in `KEPT`: a new file of the user's beside the program is added there. A new version
+  counts as working when its recorder reports `ready`; until then the old one waits to be put back.
+- **Releases.** `.github/workflows/release.yml` tests, builds and signs on a tag, and leaves a draft that the user
+  publishes. Tags are pushed only when the user asks. It has the version of Rust, and that of OBS with the checksum of its
+  sources; actions are pinned to a commit.
+- **The key of updates.** The private key is outside of the project, in `%USERPROFILE%\.clipper\update.key`. Never read,
+  print, copy or commit it, and never make a new one once a release is out.
+- **OBS version.** 33.0.3 is fixed in `build.ps1` (with its checksum and the names of its DLLs), in the struct layouts of
+  `recorder/src/ffi.rs`, in those of FFmpeg and its DLL names in `recorder/src/frames.rs`, in the muxer's
+  arguments and packet header in `recorder/src/buffer.rs`, and in the release workflow. An update checks all of them against the
+  OBS sources. The OBS modules are listed in both `build.ps1` and `start` in `recorder/src/main.rs`.
+- **CPUI.** `cpui`, `cpui-desktop` and `cpui-test` are pinned to one exact version and change together. `take_over` in
+  `app/src/menu.rs` relies on the window class and the messages of the tray in `cpui-desktop`, so an update checks them.
+
+## Code map
+
+Read only the file you need. Update this map in the same step when you add, move or rename a module.
+
+- `app/src/main.rs`: `Clipper`, the state of the app: tray, hotkey, single instance and its arguments (`--background`,
+  `--clip`, `--quit`), the recorder's events, saving a clip.
+- `app/src/recorder.rs`: the recorder process: start, restart, commands and events.
+- `app/src/detect.rs`: the window in front, and whether it is a game (the user's rules, installed games, known apps).
+- `app/src/doctor.rs`: the checks of the Doctor and their fixes, as pure functions of `Facts`.
+- `app/src/nlu.rs`: length, tags and title out of what is typed when saving; rules only.
+- `app/src/popup.rs`: the save window and the note it shrinks into.
+- `app/src/menu.rs`: the menu of the icon in the tray, and taking its right click over from CPUI.
+- `app/src/panel.rs`: the main window: its pages, the Doctor page and the settings.
+- `app/src/clips.rs`: the clips and statistics pages, and what is done with clips and tags.
+- `app/src/trim.rs`: the dialog that trims a saved clip into a new one.
+- `app/src/mp4.rs`: cutting an MP4 file at keyframes without encoding it again.
+- `app/src/frames.rs`: pictures out of a saved clip, asked of a process of `clipper-rec.exe`.
+- `app/src/film.rs`: the strip of small pictures and the thumbnails of clips.
+- `app/src/lang.rs`: the current language.
+- `app/src/text.rs`: every text of the app in every language.
+- `app/src/glow.rs`: caret, selection and highlights of text inputs.
+- `app/src/roll.rs`: the time with rolling digits.
+- `app/src/icon.rs`: drawing the icon, for the app and for `build.rs`.
+- `app/src/look.rs`: theme, font and shared widgets. The look is black and white: meaning is told by brightness
+  and shape, never by hue.
+- `app/src/config.rs`: settings, the clip list on disk, file names, reading MP4 files.
+- `app/src/update.rs`: finding, downloading and installing new versions, and putting the old one back.
+- `app/src/net.rs`: downloading over HTTP, SHA-256 and signatures, with what Windows has.
+- `app/src/system.rs`: small calls to Windows (autostart, recycle bin, clipboard, disk space).
+- `recorder/src/main.rs`: libobs set up, scene and capture choice, encoders, marks, status, the command loop.
+- `recorder/src/buffer.rs`: the ring of encoded packets, cutting a clip, writing it through `obs-ffmpeg-mux.exe`.
+- `recorder/src/frames.rs`: `--frames`, decoding pictures of a saved clip with the FFmpeg of OBS.
+- `recorder/src/ffi.rs`: the part of libobs the recorder uses, declared by hand.
+- `build.rs`: the icon, the version and the name in the files of both programs; both crates build with it.
+- `.github/workflows/release.yml`: the release on GitHub.
+- `build.ps1`: downloads OBS once, builds, assembles `dist/Clipper` or the archive of a release, collects the licenses of
+  the libraries.
+- `vendor/`, `dist/`, `target/`: OBS, the built program, Cargo's output (ignored by git).

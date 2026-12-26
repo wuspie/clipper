@@ -1,0 +1,142 @@
+//! Small requests to Windows.
+use std::path::Path;
+use std::ptr::{null, null_mut};
+
+use windows_sys::Win32::Foundation::{POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow, SW_SHOWNORMAL, SetForegroundWindow};
+
+use crate::detect::{is_elevated, monitor_rect, rect_of, registry_string, wide};
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+pub fn autostart() -> bool {
+    let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().to_lowercase();
+    registry_string(HKEY_CURRENT_USER, RUN, "Clipper").is_some_and(|v| v.to_lowercase().contains(&exe))
+}
+
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let (key, name) = (wide(RUN), wide("Clipper"));
+    let code = if on {
+        let value = wide(&format!("\"{}\" --background", std::env::current_exe().map_err(|e| e.to_string())?.display()));
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), value.len() as u32 * 2) }
+    } else {
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) }
+    };
+    if code == 0 { Ok(()) } else { Err(crate::text::autostart_not_set(code)) }
+}
+
+/// Free space on the disk of `path`, which need not exist yet.
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    let there = path.ancestors().find(|p| p.is_dir())?;
+    let mut free = 0;
+    let ok = unsafe { GetDiskFreeSpaceExW(wide(&there.to_string_lossy()).as_ptr(), &mut free, null_mut(), null_mut()) };
+    (ok != 0).then_some(free)
+}
+
+/// Opens a file or folder in its program; `runas` starts one with an administrator's rights.
+pub fn open(path: &Path, verb: &str, args: &str) -> bool {
+    let (path, verb, args) = (wide(&path.to_string_lossy()), wide(verb), wide(args));
+    unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), path.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL) as isize > 32 }
+}
+
+pub fn show_in_folder(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+}
+
+/// Moves a file to the recycle bin. Where there is none, Windows asks before it deletes for good.
+pub fn recycle(path: &Path) -> bool {
+    let mut from = wide(&path.to_string_lossy());
+    // A list of paths, which ends with an empty one.
+    from.push(0);
+    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_NOERRORUI | FOF_SILENT;
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        pTo: null(),
+        fFlags: flags as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: null_mut(),
+        lpszProgressTitle: null(),
+    };
+    unsafe {
+        let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        let done = SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0;
+        if com {
+            CoUninitialize();
+        }
+        done
+    }
+}
+
+/// Puts a file on the clipboard, as Explorer does, to paste into a chat or a folder.
+pub fn copy_file(path: &Path) -> bool {
+    const FILES: u32 = 15;
+    // DROPFILES: where the paths start, a point, two flags, the last one for wide characters.
+    let mut data: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+    data.extend(wide(&path.to_string_lossy()).into_iter().chain([0]).flat_map(u16::to_le_bytes));
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let memory = GlobalAlloc(GMEM_MOVEABLE, data.len());
+        let to = GlobalLock(memory).cast::<u8>();
+        let mut done = false;
+        if !to.is_null() {
+            to.copy_from_nonoverlapping(data.as_ptr(), data.len());
+            GlobalUnlock(memory);
+            // Windows owns the memory from here on.
+            done = !SetClipboardData(FILES, memory).is_null();
+        }
+        CloseClipboard();
+        done
+    }
+}
+
+pub fn elevated() -> bool {
+    is_elevated(unsafe { GetCurrentProcess() })
+}
+
+pub fn front_window() -> isize {
+    unsafe { GetForegroundWindow() as isize }
+}
+
+pub fn bring_back(window: isize) {
+    unsafe {
+        if IsWindow(window as _) != 0 {
+            SetForegroundWindow(window as _);
+        }
+    }
+}
+
+pub fn monitor_of(window: isize) -> [i32; 4] {
+    sides(monitor_rect(window as _))
+}
+
+/// The screen at a point, or the nearest one.
+pub fn monitor_at((x, y): (i32, i32)) -> [i32; 4] {
+    sides(rect_of(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) }))
+}
+
+fn sides(r: RECT) -> [i32; 4] {
+    [r.left, r.top, r.right - r.left, r.bottom - r.top]
+}
+
+pub fn local_time() -> String {
+    unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        format!("{}-{:02}-{:02} {:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    }
+}

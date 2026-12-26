@@ -1,0 +1,18 @@
+[workspace]
+members = ["recorder", "app"]
+resolver = "2"
+
+# The first number is the version of Clipper, and each release adds one to it. Cargo wants the zeros.
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2

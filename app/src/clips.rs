@@ -1,0 +1,987 @@
+//! The clips: their list, what can be done with them and with their tags, and what they add up to.
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use cpui::{Align, Bitmap, IconName, Motion, Rect, Response, Sizing, Style, Ui};
+
+use crate::Clipper;
+use crate::config::{self, Clip};
+use crate::frames::Reader;
+use crate::glow::Selection;
+use crate::look::{self, DIM, LINE, RAISED, SOFT, SURFACE, WHITE};
+use crate::panel::{Page, field};
+use crate::text as t;
+use crate::trim::Trim;
+use crate::{film, nlu, system};
+
+/// What is being typed in a dialog.
+#[derive(Default)]
+struct Typing {
+    text: String,
+    selection: Selection,
+}
+
+#[derive(Default)]
+pub struct Library {
+    query: Typing,
+    /// Pictures of the clips shown lately.
+    pub faces: HashMap<PathBuf, Option<Bitmap>>,
+    /// Clips whose files are gone. They stay in the list on the disk: a file taken back out of the
+    /// recycle bin brings its clip back.
+    missing: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Clips that were found in the folder of the settings, with where they were before.
+    moved: Arc<Mutex<Vec<(PathBuf, PathBuf)>>>,
+    /// What went wrong away from the window.
+    trouble: Arc<Mutex<Option<String>>>,
+    /// A look at the files, or the removal of one, is going on.
+    busy: Arc<AtomicBool>,
+    looked: Option<Instant>,
+    /// The clip being renamed, and the tag.
+    clip: Option<(PathBuf, Typing)>,
+    tag: Option<(String, Typing)>,
+    /// The tag to take off all clips, once that is confirmed.
+    drop: Option<String>,
+    /// The clip that is unfolded, and those that are still folding.
+    open: Vec<Open>,
+    /// The clip being trimmed.
+    pub trim: Option<Trim>,
+}
+
+/// The picture of a clip that is unfolded, and how many times finer it is decoded.
+const LARGE: (f32, f32) = (336.0, 189.0);
+const FINE: f32 = 1.5;
+/// How long the file stays open with nothing asked of it: open, it cannot be renamed or removed.
+const IDLE: Duration = Duration::from_secs(2);
+
+/// A clip that shows all that is known of it.
+struct Open {
+    path: PathBuf,
+    /// Whether it is to stay so; otherwise it folds and is forgotten.
+    stays: bool,
+    /// How far it is unfolded, from 0 to 1, and how high its details are.
+    turn: f32,
+    tall: f32,
+    /// Only while pictures are asked for.
+    reader: Option<Reader>,
+    /// The picture was asked for.
+    asked: bool,
+    /// When its picture came.
+    came: Option<Instant>,
+    large: Option<Bitmap>,
+}
+
+impl Open {
+    fn new(path: PathBuf) -> Open {
+        Open { path, stays: true, turn: 0.0, tall: 0.0, reader: None, asked: false, came: None, large: None }
+    }
+
+    /// Asks for the picture that should be there now, and takes it once it has come.
+    fn look(&mut self, ui: &mut Ui<'_>, secs: f64) {
+        if !self.asked {
+            self.asked = true;
+            let (path, waker) = (&self.path, ui.waker());
+            let size = ((LARGE.0 * FINE) as usize, (LARGE.1 * FINE) as usize);
+            let mut reader = Reader::start(path, size, move || waker.wake());
+            // A moment before the end, which is what it was saved for.
+            reader.show((secs - 4.0).max(0.0));
+            self.reader = Some(reader);
+        }
+        let Some(reader) = &self.reader else { return };
+        if let Some((size, grey)) = reader.take_large() {
+            self.large = film::picture(&[], size, &grey);
+            self.came = Some(Instant::now());
+        }
+        if reader.failed() || self.came.is_some_and(|t| t.elapsed() > IDLE) {
+            self.reader = None;
+        }
+    }
+}
+
+/// Something chosen in the list or a menu.
+#[derive(Debug, PartialEq)]
+enum Act {
+    /// Shows all that is known of a clip, or no more.
+    Unfold(PathBuf),
+    Open(PathBuf),
+    Show(PathBuf),
+    Copy(PathBuf),
+    Edit(PathBuf, bool),
+    Trim(PathBuf),
+    Toggle(PathBuf, String),
+    Delete(PathBuf),
+    Find(String),
+    RenameTag(String),
+    DropTag(String),
+}
+
+/// Whether the file is no longer there, as opposed to out of reach with the disk it is on.
+fn gone(path: &Path) -> bool {
+    let missing = std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    missing && path.ancestors().last().is_some_and(Path::exists)
+}
+
+/// Where the clips went that are not in their places: those that lie in `folder` as they did in the
+/// one before, under the same game and name and as large.
+fn moved(clips: &[(PathBuf, u64)], folder: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let mut taken: HashSet<PathBuf> = clips.iter().map(|c| c.0.clone()).collect();
+    let mut found = Vec::new();
+    for (path, bytes) in clips.iter().filter(|c| !c.0.exists()) {
+        let (Some(name), Some(game)) = (path.file_name(), path.parent().and_then(Path::file_name)) else { continue };
+        let new = folder.join(game).join(name);
+        if std::fs::metadata(&new).is_ok_and(|m| m.is_file() && m.len() == *bytes) && taken.insert(new.clone()) {
+            found.push((path.clone(), new));
+        }
+    }
+    found
+}
+
+fn matches(clip: &Clip, query: &str) -> bool {
+    if query.trim().is_empty() {
+        return true;
+    }
+    let all = format!("{} {} #{}", clip.title, clip.sources.join(" "), clip.tags.join(" #")).to_lowercase();
+    query.to_lowercase().split_whitespace().all(|w| all.contains(w))
+}
+
+/// The game a clip is of: the last in it, or else whatever there was.
+fn game(clip: &Clip) -> &str {
+    clip.sources.iter().rfind(|s| *s != "Desktop").or(clip.sources.last()).map_or("Desktop", String::as_str)
+}
+
+/// `Клатч #ace` as the title and the tags.
+fn split(text: &str) -> (String, Vec<String>) {
+    let (mut title, mut tags) = (text.to_owned(), Vec::<String>::new());
+    loop {
+        // A tag written twice is only found once at a time.
+        let found = nlu::parse(&title).tags;
+        if found.is_empty() {
+            break;
+        }
+        for (_, range) in found.iter().rev() {
+            title.replace_range(range.clone(), " ");
+        }
+        for (tag, _) in found {
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+    }
+    (title.split_whitespace().collect::<Vec<_>>().join(" "), tags)
+}
+
+/// Where a file named `name` can be put beside `clip`: numbered while the place is taken, unless
+/// `mine` says it is by the clip itself.
+pub fn free_path(clip: &Path, name: &str, mine: impl Fn(&Path) -> bool) -> PathBuf {
+    let mut path = clip.with_file_name(format!("{name}.mp4"));
+    let mut n = 2;
+    while !mine(&path) && path.exists() {
+        path = clip.with_file_name(format!("{name} ({n}).mp4"));
+        n += 1;
+    }
+    path
+}
+
+/// Gives the file of a clip the name that goes with `title`, and returns where it is now.
+fn rename(clip: &Clip, title: &str) -> std::io::Result<PathBuf> {
+    let old = clip.path.file_stem().unwrap_or_default().to_string_lossy();
+    // It begins with the time, as `2026-12-25 22-30-15`.
+    let time: String = old.chars().take(19).collect();
+    let time = if time.len() == 19 && time.chars().all(|c| c.is_ascii_digit() || " -".contains(c)) { time } else { clip.time.clone() };
+    let name = config::file_name(&format!("{time} {}", if title.is_empty() { game(clip) } else { title }));
+    let path = free_path(&clip.path, &name, |p| p.to_string_lossy().to_lowercase() == clip.path.to_string_lossy().to_lowercase());
+    std::fs::rename(&clip.path, &path)?;
+    film::move_face(&clip.path, &path);
+    Ok(path)
+}
+
+/// Puts `to` in the place of the tag `from`, or nothing.
+fn replace_tag(clips: &mut [Clip], from: &str, to: Option<&str>) {
+    for c in clips.iter_mut().filter(|c| c.tags.iter().any(|t| t == from)) {
+        let mut tags: Vec<String> = Vec::new();
+        for t in &c.tags {
+            let t = if t == from { to } else { Some(t.as_str()) };
+            if let Some(t) = t.filter(|t| !tags.iter().any(|o| o == t)) {
+                tags.push(t.to_owned());
+            }
+        }
+        c.tags = tags;
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Sum {
+    name: String,
+    clips: usize,
+    secs: f64,
+    bytes: u64,
+}
+
+impl Sum {
+    fn add(&mut self, c: &Clip) {
+        self.clips += 1;
+        self.secs += c.secs;
+        self.bytes += c.bytes;
+    }
+}
+
+/// What the clips of each name add up to, the most clips first.
+fn sums<'a>(clips: &[&'a Clip], names: impl Fn(&'a Clip) -> Vec<&'a str>) -> Vec<Sum> {
+    let mut out: Vec<Sum> = Vec::new();
+    for c in clips {
+        for name in names(c) {
+            let at = out.iter().position(|s| s.name == name).unwrap_or_else(|| {
+                out.push(Sum { name: name.to_owned(), ..Sum::default() });
+                out.len() - 1
+            });
+            out[at].add(c);
+        }
+    }
+    out.sort_by(|a, b| b.clips.cmp(&a.clips).then(b.secs.total_cmp(&a.secs)));
+    out
+}
+
+fn clips_text(n: usize) -> String {
+    format!("{n} {}", t::clip_word(n))
+}
+
+fn long_text(secs: f64) -> String {
+    let minutes = (secs / 60.0) as u64;
+    if minutes < 60 { nlu::clock_text(secs) } else { t::hours(minutes / 60, minutes % 60) }
+}
+
+fn size_text(bytes: u64) -> String {
+    let mb = bytes as f64 / 1048576.0;
+    if mb < 1000.0 { t::mb(mb) } else { t::gb(mb / 1024.0) }
+}
+
+/// `2026-12-25 22-30-15` as `25.12.2026, 22:30` or how else the language writes it.
+fn when(time: &str) -> String {
+    let parts: Vec<&str> = time.split(['-', ' ']).collect();
+    match parts[..] {
+        [y, m, d, h, min, _] => t::date(d, m, y, format!("{h}:{min}")),
+        _ => time.to_owned(),
+    }
+}
+
+fn clip_items(ui: &mut Ui<'_>, c: &Clip, known: &[String]) -> Option<Act> {
+    let mut act = None;
+    let mut item = |ui: &mut Ui<'_>, text: &str, icon: IconName, what: fn(PathBuf) -> Act| {
+        if ui.menu_item(text).icon(icon).clicked() {
+            act = Some(what(c.path.clone()));
+        }
+    };
+    item(ui, t::open(), IconName::Play, Act::Open);
+    item(ui, t::show_in_folder(), IconName::Folder, Act::Show);
+    item(ui, t::copy_file(), IconName::Copy, Act::Copy);
+    ui.menu_separator();
+    item(ui, t::rename(), IconName::Edit, |p| Act::Edit(p, false));
+    item(ui, t::trim(), IconName::Scissors, Act::Trim);
+    let mut toggled = None;
+    ui.submenu(t::tags()).icon(IconName::Tag).children(|ui| {
+        // Its own first, so that they can always be taken off.
+        let others = known.iter().filter(|t| !c.tags.contains(t));
+        for tag in c.tags.iter().chain(others).take(12) {
+            if ui.menu_item(format_args!("#{tag}")).checked(c.tags.contains(tag)).clicked() {
+                toggled = Some(Act::Toggle(c.path.clone(), tag.clone()));
+            }
+        }
+        if !known.is_empty() {
+            ui.menu_separator();
+        }
+        if ui.menu_item(t::new_tag()).icon(IconName::Plus).clicked() {
+            toggled = Some(Act::Edit(c.path.clone(), true));
+        }
+    });
+    ui.menu_separator();
+    if ui.menu_item(t::to_bin()).icon(IconName::Trash).danger().clicked() {
+        act = Some(Act::Delete(c.path.clone()));
+    }
+    toggled.or(act)
+}
+
+fn tag_items(ui: &mut Ui<'_>, tag: &str) -> Option<Act> {
+    let mut act = None;
+    if ui.menu_item(t::show_clips()).icon(IconName::Search).clicked() {
+        act = Some(Act::Find(format!("#{tag}")));
+    }
+    if ui.menu_item(t::rename()).icon(IconName::Edit).clicked() {
+        act = Some(Act::RenameTag(tag.to_owned()));
+    }
+    ui.menu_separator();
+    if ui.menu_item(t::drop_everywhere()).icon(IconName::Trash).danger().clicked() {
+        act = Some(Act::DropTag(tag.to_owned()));
+    }
+    act
+}
+
+fn dots(ui: &mut Ui<'_>, name: &str) -> Response {
+    ui.button(name).icon(IconName::More).icon_only().ghost().tooltip(name).response()
+}
+
+/// A row of a table of sums. Returns whether it was clicked, and what was chosen in its menu.
+fn sum_row(ui: &mut Ui<'_>, s: &Sum, most: usize, tag: bool) -> Option<Act> {
+    let mut act = None;
+    let name = if tag { format!("#{}", s.name) } else { s.name.clone() };
+    let (_, row) = ui.key(&name, |ui| {
+        ui.row().w_fill().h(42).px(8).gap(12).items_center().rounded(10).hover(|r| r.bg(SURFACE)).children_with_response(|ui| {
+            ui.row().w(170).children(|ui| {
+                ui.text(&name).font_medium().truncate();
+            });
+            ui.canvas(Sizing::FILL, 6).pointer_events_none().paint(|p| {
+                let (w, h) = p.size();
+                p.rounded(Rect::new(0.0, 0.0, w, h), h / 2.0, RAISED);
+                p.rounded(Rect::new(0.0, 0.0, (w * s.clips as f32 / most.max(1) as f32).max(h), h), h / 2.0, WHITE);
+            });
+            for (width, text, color) in [(74, clips_text(s.clips), WHITE), (92, long_text(s.secs), SOFT), (64, size_text(s.bytes), DIM)] {
+                ui.row().w(width).children(|ui| {
+                    ui.spacer();
+                    ui.text(text).text_size(13).tabular_nums(true).text_color(color);
+                });
+            }
+            if tag {
+                let button = dots(ui, t::tag_actions());
+                act = ui.dropdown_menu(&button).align(Align::End).children(|ui| tag_items(ui, &s.name)).flatten();
+            } else {
+                // As wide as that button, to keep the columns of both tables in line.
+                ui.row().w(32).children(|_| {});
+            }
+        })
+    });
+    if row.clicked() && act.is_none() {
+        act = Some(Act::Find(name));
+    }
+    act
+}
+
+impl Clipper {
+    /// Looks for files that were deleted, on another thread as a disk may be asleep.
+    fn look_for_files(&mut self, ui: &mut Ui<'_>) {
+        let l = &mut self.library;
+        if l.busy.load(Ordering::Acquire) {
+            ui.request_repaint_after(Duration::from_millis(100));
+        } else if l.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            l.looked = Some(Instant::now());
+            l.busy.store(true, Ordering::Release);
+            ui.request_repaint_after(Duration::from_millis(100));
+            let (missing, moves, busy) = (l.missing.clone(), l.moved.clone(), l.busy.clone());
+            let clips: Vec<(PathBuf, u64)> = self.clips.iter().map(|c| (c.path.clone(), c.bytes)).collect();
+            let folder = self.config.lock().unwrap().folder.clone();
+            std::thread::spawn(move || {
+                *moves.lock().unwrap() = moved(&clips, &folder);
+                let found = clips.into_iter().map(|c| c.0).filter(|p| gone(p)).collect();
+                *missing.lock().unwrap() = found;
+                busy.store(false, Ordering::Release);
+            });
+        }
+        if let Some(e) = l.trouble.lock().unwrap().take() {
+            self.panel.error = Some(e);
+        }
+        let moves = std::mem::take(&mut *l.moved.lock().unwrap());
+        self.follow(&moves);
+    }
+
+    /// Takes clips to be where they were found.
+    fn follow(&mut self, moves: &[(PathBuf, PathBuf)]) {
+        // One may have been renamed or found since.
+        let moves: Vec<_> = moves.iter().filter(|(old, new)| self.clips.iter().any(|c| c.path == *old) && !self.clips.iter().any(|c| c.path == *new)).collect();
+        if moves.is_empty() {
+            return;
+        }
+        for (old, new) in &moves {
+            film::move_face(old, new);
+            self.library.faces.remove(new);
+        }
+        self.change(|clips| {
+            for c in clips {
+                if let Some((_, new)) = moves.iter().find(|(old, _)| *old == c.path) {
+                    c.path = new.clone();
+                }
+            }
+        });
+    }
+
+    /// Changes the clips, on the disk too.
+    fn change(&mut self, change: impl FnOnce(&mut Vec<Clip>)) {
+        change(&mut self.clips);
+        if let Err(e) = config::save_clips(&self.clips) {
+            self.panel.error = Some(t::list_not_saved(e));
+        }
+    }
+
+    /// Closes the file of the clip that is unfolded.
+    fn let_go(&mut self) {
+        for reader in self.library.open.iter_mut().filter_map(|o| o.reader.take()) {
+            reader.close();
+        }
+    }
+
+    /// Folds the clips: their page is not looked at.
+    pub fn rest(&mut self) {
+        self.library.open.clear();
+    }
+
+    fn act(&mut self, ui: &mut Ui<'_>, act: Act) {
+        match act {
+            Act::Unfold(path) => {
+                let open = &mut self.library.open;
+                let known = open.iter().any(|o| o.path == path);
+                for o in open.iter_mut() {
+                    o.stays = !o.stays && o.path == path;
+                }
+                if !known {
+                    open.push(Open::new(path));
+                }
+                ui.request_repaint();
+            }
+            Act::Open(path) => {
+                if !system::open(&path, "open", "") {
+                    self.panel.error = Some(t::not_opened(path.display()));
+                }
+            }
+            Act::Show(path) => system::show_in_folder(&path),
+            Act::Copy(path) => {
+                if !system::copy_file(&path) {
+                    self.panel.error = Some(t::clipboard_taken().into());
+                }
+            }
+            Act::Edit(path, tag) => {
+                let Some(c) = self.clips.iter().find(|c| c.path == path) else { return };
+                let mut text = c.title.clone();
+                c.tags.iter().for_each(|t| text += &format!(" #{t}"));
+                if tag {
+                    text += " #";
+                }
+                self.library.clip = Some((path, Typing { text: text.trim_start().to_owned(), ..Typing::default() }));
+                ui.open_dialog("clip");
+            }
+            Act::Trim(path) => self.open_trim(ui, path),
+            Act::Toggle(path, tag) => self.change(|clips| {
+                if let Some(c) = clips.iter_mut().find(|c| c.path == path) {
+                    match c.tags.iter().position(|t| *t == tag) {
+                        Some(i) => drop(c.tags.remove(i)),
+                        None => c.tags.push(tag),
+                    }
+                }
+            }),
+            Act::Delete(path) => {
+                self.let_go();
+                let l = &mut self.library;
+                l.looked = None;
+                let (missing, trouble) = (l.missing.clone(), l.trouble.clone());
+                ui.request_repaint_after(Duration::from_millis(150));
+                std::thread::spawn(move || {
+                    if system::recycle(&path) || gone(&path) {
+                        missing.lock().unwrap().insert(path);
+                    } else {
+                        *trouble.lock().unwrap() = Some(format!("{}. {}", t::not_recycled(path.display()), t::maybe_open()));
+                    }
+                });
+            }
+            Act::Find(query) => {
+                self.library.query.text = query;
+                self.panel.page = Page::Clips;
+            }
+            Act::RenameTag(tag) => {
+                self.library.tag = Some((tag.clone(), Typing { text: tag, ..Typing::default() }));
+                ui.open_dialog("tag");
+            }
+            Act::DropTag(tag) => {
+                self.library.drop = Some(tag);
+                ui.open_dialog("drop");
+            }
+        }
+    }
+
+    fn dialogs(&mut self, ui: &mut Ui<'_>) {
+        self.trim_dialog(ui);
+        if let Some((path, mut typing)) = self.library.clip.take() {
+            let mut done = false;
+            ui.dialog("clip").title(t::title_and_tags()).children(|ui| {
+                ui.column().w_fill().gap(12).children(|ui| {
+                    done |= field(ui, &mut typing.text, &mut typing.selection, t::title_hint(), None, true).submitted();
+                    let (_, tags) = split(&typing.text);
+                    ui.row().w_fill().h(22).gap(6).items_center().children(|ui| {
+                        if tags.is_empty() {
+                            ui.text(t::tags_hint()).text_sm().muted();
+                        }
+                        for tag in tags.iter().take(6) {
+                            look::chip(ui, &format!("#{tag}"), false);
+                        }
+                    });
+                    done |= buttons(ui, "clip", true);
+                });
+            });
+            if done {
+                ui.close_dialog("clip");
+                self.rename_clip(&path, &typing.text);
+            } else if ui.is_dialog_open("clip") {
+                self.library.clip = Some((path, typing));
+            }
+        }
+        if let Some((from, mut typing)) = self.library.tag.take() {
+            let mut done = false;
+            // As it would be understood when typed with a clip.
+            let mut to = None;
+            ui.dialog("tag").title(t::tag_title(&from)).children(|ui| {
+                ui.column().w_fill().gap(12).children(|ui| {
+                    let entered = field(ui, &mut typing.text, &mut typing.selection, t::new_name(), None, true).submitted();
+                    to = Some(split(&format!("#{}", typing.text.trim().trim_start_matches('#')))).filter(|s| s.0.is_empty() && s.1.len() == 1).map(|s| s.1[0].clone());
+                    let known = to.as_ref().is_some_and(|t| *t != from && self.clips.iter().any(|c| c.tags.contains(t)));
+                    let about = if to.is_none() {
+                        t::one_word()
+                    } else if known {
+                        t::tag_known()
+                    } else {
+                        t::tag_changes()
+                    };
+                    ui.text(about).text_sm().line_height(look::SMALL_LINE).muted();
+                    done = (entered | buttons(ui, "tag", to.is_some())) && to.is_some();
+                });
+            });
+            if let Some(to) = to.filter(|_| done) {
+                ui.close_dialog("tag");
+                self.change(|clips| replace_tag(clips, &from, Some(&to)));
+            } else if ui.is_dialog_open("tag") {
+                self.library.tag = Some((from, typing));
+            }
+        }
+        if let Some(tag) = self.library.drop.clone() {
+            let count = self.clips.iter().filter(|c| c.tags.contains(&tag)).count();
+            let ask = ui.alert_dialog("drop", t::drop_tag(&tag)).description(t::drop_tag_about(clips_text(count)));
+            if ask.cancel(t::cancel()).confirm(t::remove()).danger().confirmed() {
+                self.change(|clips| replace_tag(clips, &tag, None));
+                self.library.drop = None;
+            } else if !ui.is_dialog_open("drop") {
+                self.library.drop = None;
+            }
+        }
+    }
+
+    fn rename_clip(&mut self, path: &Path, text: &str) {
+        let (title, tags) = split(text);
+        let Some(i) = self.clips.iter().position(|c| c.path == path) else { return };
+        let mut path = self.clips[i].path.clone();
+        if title != self.clips[i].title {
+            self.let_go();
+            match rename(&self.clips[i], &title) {
+                Ok(new) => path = new,
+                Err(e) => {
+                    self.panel.error = Some(t::not_renamed(e));
+                    return;
+                }
+            }
+            self.library.faces.remove(&self.clips[i].path);
+            if let Some(open) = self.library.open.iter_mut().find(|o| o.path == self.clips[i].path) {
+                open.path = path.clone();
+            }
+        }
+        self.change(|clips| (clips[i].path, clips[i].title, clips[i].tags) = (path, title, tags));
+    }
+
+    pub fn clips_ui(&mut self, ui: &mut Ui<'_>) {
+        self.look_for_files(ui);
+        ui.row().w_fill().gap(8).children(|ui| {
+            let query = &mut self.library.query;
+            field(ui, &mut query.text, &mut query.selection, t::search_hint(), Some(IconName::Search), false);
+            if ui.button(t::folder()).icon(IconName::FolderOpen).clicked() {
+                let folder = self.config().folder;
+                let _ = std::fs::create_dir_all(&folder);
+                system::open(&folder, "open", "");
+            }
+        });
+        let known = self.known_tags();
+        let missing = self.library.missing.lock().unwrap().clone();
+        let query = &self.library.query.text;
+        let shown: Vec<&Clip> = self.clips.iter().rev().filter(|c| !missing.contains(&c.path) && matches(c, query)).collect();
+        let mut act = None;
+        if shown.is_empty() {
+            let hint = t::press_hotkey(&self.config.lock().unwrap().hotkey);
+            ui.empty(if query.is_empty() { t::no_clips() } else { t::nothing_found() }).description(hint).icon(IconName::Film);
+        } else {
+            // Only those on the screen, more or less.
+            let faces = &mut self.library.faces;
+            if faces.len() > 80 {
+                faces.clear();
+            }
+            let open = &mut self.library.open;
+            // Those out of sight have nothing to finish.
+            open.iter_mut().for_each(|o| o.turn = 0.0);
+            ui.list(shown.len()).estimated_row_height(ROW).fill().row_key(|i| shown[i].path.clone()).show(|ui, i| {
+                let c = shown[i];
+                let face = faces.entry(c.path.clone()).or_insert_with(|| film::load_face(&c.path));
+                let open = open.iter_mut().find(|o| o.path == c.path);
+                let target = if open.as_ref().is_some_and(|o| o.stays) { 1.0 } else { 0.0 };
+                let turn = ui.animate_with("unfold", target, Motion::new(0.26).cubic_bezier(0.2, 0.0, 0.0, 1.0));
+                let (_, chosen) = ui.column().w_fill().bg(SURFACE.alpha(turn)).rounded(14).children(|ui| {
+                    let mut open = open;
+                    if let Some(open) = open.as_mut().filter(|o| o.stays) {
+                        open.look(ui, c.secs);
+                    }
+                    let large = open.as_ref().and_then(|o| o.large.as_ref());
+                    let chosen = clip_row(ui, c, large.or(face.as_ref()), turn, &known);
+                    if let Some(open) = open {
+                        open.turn = turn;
+                        details(ui, c, open);
+                    }
+                    ((), chosen)
+                });
+                act = chosen.or(act.take());
+            });
+            self.library.open.retain(|o| o.stays || o.turn > 0.0);
+        }
+        if let Some(act) = act {
+            self.act(ui, act);
+        }
+        self.dialogs(ui);
+    }
+
+    pub fn stats_ui(&mut self, ui: &mut Ui<'_>) {
+        self.look_for_files(ui);
+        let missing = self.library.missing.lock().unwrap().clone();
+        let clips: Vec<&Clip> = self.clips.iter().filter(|c| !missing.contains(&c.path)).collect();
+        let deleted = self.clips.len() - clips.len();
+        let mut act = None;
+        if clips.is_empty() {
+            ui.empty(t::nothing_to_count()).description(t::stats_later()).icon(IconName::Film);
+        } else {
+            let mut all = Sum::default();
+            clips.iter().for_each(|c| all.add(c));
+            let games = sums(&clips, |c| vec![game(c)]);
+            let tags = sums(&clips, |c| c.tags.iter().map(String::as_str).collect());
+            ui.scroll().fill().children(|ui| {
+                ui.column().w_fill().gap(18).pr(4).children(|ui| {
+                    ui.row().w_fill().gap(10).children(|ui| {
+                        for (value, name) in [(all.clips.to_string(), t::clip_word(all.clips)), (long_text(all.secs), t::recorded()), (size_text(all.bytes), t::on_disk())] {
+                            ui.column().w_fill().px(14).py(8).gap(1).bg(SURFACE).border(1, LINE).rounded(14).children(|ui| {
+                                ui.text(value).text_size(24).font_semibold().tabular_nums(true);
+                                ui.text(name).text_sm().muted();
+                            });
+                        }
+                    });
+                    for (name, list, tag) in [(t::games(), &games, false), (t::tags(), &tags, true)] {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text(name).text_size(15).font_semibold();
+                            for s in list {
+                                act = sum_row(ui, s, list[0].clips, tag).or(act.take());
+                            }
+                            let bare = clips.iter().filter(|c| c.tags.is_empty()).count();
+                            if tag && bare > 0 {
+                                // In line with the names above.
+                                ui.row().px(8).children(|ui| _ = ui.text(t::untagged(clips_text(bare))).text_sm().muted());
+                            }
+                        });
+                    }
+                    if deleted > 0 {
+                        ui.text(t::not_counted(clips_text(deleted))).text_sm().muted();
+                    }
+                });
+            });
+        }
+        if let Some(act) = act {
+            self.act(ui, act);
+        }
+        self.dialogs(ui);
+    }
+}
+
+/// The buttons under a dialog. Returns whether to save.
+fn buttons(ui: &mut Ui<'_>, dialog: &str, ready: bool) -> bool {
+    ui.row().w_fill().gap(8).children(|ui| {
+        ui.spacer();
+        if ui.button(t::cancel()).ghost().clicked() {
+            ui.close_dialog(dialog);
+        }
+        ui.button(t::save()).primary().disabled(!ready).clicked()
+    })
+}
+
+/// How high a clip is in the list while it is folded.
+const ROW: f32 = 58.0;
+
+/// The small picture of a clip.
+const SMALL: (f32, f32) = (75.0, 42.0);
+
+/// How far the picture is on its way down, and in its growth: it grows once it is under the title,
+/// which takes its place meanwhile, so that it never covers it.
+fn phases(turn: f32) -> (f32, f32) {
+    ((turn * 2.5).min(1.0), ((turn - 0.4) / 0.6).max(0.0))
+}
+
+/// The picture of a clip, which grows out of its row to its place under the title as the clip unfolds.
+fn picture(ui: &mut Ui<'_>, c: &Clip, picture: Option<&Bitmap>, turn: f32) {
+    let (drop, grow) = phases(turn);
+    let (w, h) = (SMALL.0 + (LARGE.0 - SMALL.0) * grow, SMALL.1 + (LARGE.1 - SMALL.1) * grow);
+    let top = (ROW - SMALL.1) / 2.0;
+    ui.stack().absolute().left(8).top(top + (ROW - top) * drop).size(w, h).bg(RAISED).rounded(8).children(|ui| {
+        if let Some(picture) = picture {
+            ui.image(picture).size(w, h).alt(t::clip_frame());
+        }
+        // Unfolded, the length is among the details.
+        if turn >= 1.0 {
+            return;
+        }
+        let length = nlu::clock_text(c.secs);
+        if picture.is_some() {
+            ui.row().fill().items_end().justify_end().p(3).opacity(1.0 - turn).children(|ui| {
+                ui.row().h(16).px(5).items_center().bg(look::BLACK.alpha(0.78)).rounded(5).children(|ui| {
+                    ui.text(length).text_size(11).font_semibold().tabular_nums(true);
+                });
+            });
+        } else {
+            ui.row().fill().items_center().justify_center().opacity(1.0 - turn).children(|ui| {
+                ui.text(length).font_semibold().tabular_nums(true);
+            });
+        }
+    });
+}
+
+/// All that is known of a clip, beside the place of its large picture.
+fn details(ui: &mut Ui<'_>, c: &Clip, open: &mut Open) {
+    let mut rows: Vec<(&str, String)> = vec![(t::from_sources(), c.sources.join(" + "))];
+    if !c.tags.is_empty() {
+        rows.push((t::tags(), format!("#{}", c.tags.join(" #"))));
+    }
+    rows.push((t::length(), nlu::clock_text(c.secs)));
+    rows.push((t::size(), t::mb_fine(c.bytes as f64 / 1048576.0)));
+    rows.push((t::saved_at(), when(&c.time)));
+    rows.push((t::file(), c.path.display().to_string()));
+    let part = if open.turn < 1.0 { Style::column().w_fill().h(open.tall * open.turn).overflow_hidden() } else { Style::column().w_fill() };
+    let (_, whole) = ui.column().style(part).children(|ui| ui.row().w_fill().px(8).pb(12).gap(16).items_start().children_with_response(|ui| {
+        ui.stack().size(LARGE.0, LARGE.1).children(|_| {});
+        ui.column().w_fill().gap(6).children(|ui| {
+            for (name, value) in &rows {
+                ui.key(name, |ui| {
+                    ui.row().w_fill().gap(10).items_start().children(|ui| {
+                        ui.text(name).w(100).text_sm().line_height(look::SMALL_LINE).text_color(DIM).truncate();
+                        ui.text(value).text_sm().line_height(look::SMALL_LINE).text_color(SOFT).w_fill().line_clamp(3).selectable();
+                    });
+                });
+            }
+        });
+    }));
+    open.tall = whole.rect().h;
+}
+
+fn clip_row(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, turn: f32, known: &[String]) -> Option<Act> {
+    let mut act = None;
+    let (_, row) = ui.row().w_fill().h(ROW).px(8).gap(12).items_center().rounded(12).hover(|s| s.bg(SURFACE)).children_with_response(|ui| {
+        // The picture is drawn over the row, and leaves its place to the title.
+        ui.column().w_fill().ml((SMALL.0 + 12.0) * (1.0 - phases(turn).1)).gap(2).children(|ui| {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                let title = if c.title.is_empty() { game(c) } else { &c.title };
+                ui.text(title).text_size(16).font_semibold().truncate();
+                for tag in c.tags.iter().take(3) {
+                    let chip = ui.key(tag, |ui| look::chip(ui, &format!("#{tag}"), false));
+                    act = ui.dropdown_menu(&chip).children(|ui| tag_items(ui, tag)).flatten().or(act.take());
+                }
+                if c.tags.len() > 3 {
+                    ui.text(format_args!("+{}", c.tags.len() - 3)).text_sm().muted();
+                }
+            });
+            let about = format!("{} · {} · {}", c.sources.join(" + "), t::mb_fine(c.bytes as f64 / 1048576.0), when(&c.time));
+            ui.text(about).text_sm().muted().truncate();
+        });
+        if ui.button(t::open()).icon(IconName::Play).icon_only().tooltip(t::open()).clicked() {
+            act = Some(Act::Open(c.path.clone()));
+        }
+        picture(ui, c, face, turn);
+        let button = dots(ui, t::clip_actions());
+        act = ui.dropdown_menu(&button).align(Align::End).children(|ui| clip_items(ui, c, known)).flatten().or(act.take());
+    });
+    let act = ui.context_menu(&row).children(|ui| clip_items(ui, c, known)).flatten().or(act);
+    act.or_else(|| row.clicked().then(|| Act::Unfold(c.path.clone())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip(path: &Path, title: &str, tags: &[&str], sources: &[&str], secs: f64) -> Clip {
+        let list = |l: &[&str]| l.iter().map(|t| t.to_string()).collect();
+        Clip { path: path.into(), title: title.into(), tags: list(tags), sources: list(sources), secs, bytes: 1 << 20, time: "2026-12-25 22-30-15".into(), ..Clip::default() }
+    }
+
+    #[test]
+    fn clips_are_found_by_every_word() {
+        let c = clip(Path::new(""), "Клатч", &["ace"], &["Desktop", "Lethal Company"], 1.0);
+        assert!(matches(&c, "") && matches(&c, "клатч #ace") && matches(&c, "lethal"));
+        assert!(!matches(&c, "lethal #fail"));
+    }
+
+    #[test]
+    fn menus_change_the_clips() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        let mut app = Clipper::new(None, true);
+        app.clips = vec![clip(Path::new("0.mp4"), "Клатч", &[], &["Minecraft"], 30.0)];
+        app.panel.page = Page::Clips;
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
+        h.click(Role::Button, "Действия с клипом");
+        h.click(Role::MenuItem, "Переименовать…");
+        h.key(cpui::Key::End);
+        h.type_text(" #New");
+        h.click(Role::Button, "Сохранить");
+        assert_eq!((h.app.0.clips[0].title.as_str(), &h.app.0.clips[0].tags[..]), ("Клатч", &["new".to_owned()][..]));
+        h.app.0.panel.page = Page::Stats;
+        h.key(cpui::Key::End);
+        h.click(Role::Button, "Действия с тегом");
+        h.click(Role::MenuItem, "Убрать из всех клипов");
+        h.click(Role::Button, "Убрать");
+        assert!(h.app.0.clips[0].tags.is_empty());
+    }
+
+    #[test]
+    fn a_clip_unfolds() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        let mut app = Clipper::new(None, true);
+        let c = clip(Path::new("0.mp4"), "Клатч", &[], &["Roblox"], 30.0);
+        app.clips = vec![clip(Path::new("1.mp4"), "Другой", &[], &["Desktop"], 5.0), c];
+        app.panel.page = Page::Clips;
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
+        let row = h.get(Role::Label, "Клатч").rect();
+        let at = (row.x + 200.0, row.y + 5.0);
+        assert!(h.find(Role::Label, "0.mp4").is_none());
+        h.click_at(at);
+        for text in ["0:30", "0.mp4", "Другой"] {
+            assert!(h.find(Role::Label, text).is_some(), "{text}");
+        }
+        // What is in the row does its own.
+        let dots = h.all(Role::Button).into_iter().find(|e| e.name() == Some("Действия с клипом")).unwrap().rect();
+        h.click_at((dots.x + dots.w / 2.0, dots.y + dots.h / 2.0));
+        assert!(h.find(Role::MenuItem, "Обрезать…").is_some());
+        h.key(cpui::Key::Escape);
+        assert!(h.find(Role::Label, "0.mp4").is_some());
+        h.click_at(at);
+        assert!(h.find(Role::Label, "0.mp4").is_none());
+    }
+
+    #[test]
+    fn clips_are_found_in_another_folder() {
+        let dir = std::env::temp_dir().join(format!("clipper-moved-{}", std::process::id()));
+        let (old, new) = (dir.join("old").join("Game"), dir.join("new").join("Game"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        for (folder, name, text) in [(&new, "a.mp4", "12345"), (&new, "b.mp4", "other"), (&old, "c.mp4", "123"), (&new, "c.mp4", "123"), (&new, "e.mp4", "1")] {
+            std::fs::write(folder.join(name), text).unwrap();
+        }
+        // Moved; another file of that name; copied; nowhere; and one that is listed there already.
+        let clips = [(old.join("a.mp4"), 5), (old.join("b.mp4"), 9), (old.join("c.mp4"), 3), (old.join("d.mp4"), 1), (old.join("e.mp4"), 1), (new.join("e.mp4"), 1)];
+        let moves = moved(&clips, &dir.join("new"));
+        assert_eq!(moves, [(old.join("a.mp4"), new.join("a.mp4"))]);
+
+        let mut app = Clipper::new(None, true);
+        app.clips = vec![clip(&old.join("a.mp4"), "Клатч", &["ace"], &["Game"], 1.0), clip(&old.join("d.mp4"), "", &[], &["Game"], 1.0)];
+        film::save_face(&old.join("a.mp4"), &[7; 128 * 72]).unwrap();
+        app.follow(&moves);
+        assert_eq!((app.clips[0].path.clone(), app.clips[0].title.as_str(), app.clips[1].path.clone()), (new.join("a.mp4"), "Клатч", old.join("d.mp4")));
+        assert!(film::load_face(&new.join("a.mp4")).is_some() && film::load_face(&old.join("a.mp4")).is_none());
+        film::move_face(&new.join("a.mp4"), &dir.join("gone.mp4"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_picture_stays_under_the_title() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        let mut app = Clipper::new(None, true);
+        let c = clip(Path::new("0.mp4"), "Клатч", &[], &["Roblox"], 30.0);
+        app.clips = vec![c];
+        app.panel.page = Page::Clips;
+        app.library.faces.insert("0.mp4".into(), film::picture(&[], (4, 4), &[90; 16]));
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0).motion(true), Host(app));
+        let small = h.get(Role::Image, "Кадр клипа").rect();
+        assert_eq!((small.w, small.h), SMALL);
+        // The picture is a part of the row too.
+        let at = (small.x + 20.0, small.y + 20.0);
+        h.click_at(at);
+        let mut steps = Vec::new();
+        for _ in 0..30 {
+            h.advance(Duration::from_millis(17));
+            let (now, title) = (h.get(Role::Image, "Кадр клипа").rect(), h.get(Role::Label, "Клатч").rect());
+            // It covers the title at no moment.
+            assert!(now.x + now.w <= title.x || now.y >= title.y + title.h, "{now:?} {title:?}");
+            steps.push(now.w);
+        }
+        assert!(steps.iter().any(|w| *w > small.w && *w < LARGE.0), "{steps:?}");
+        h.settle();
+        let (large, title) = (h.get(Role::Image, "Кадр клипа").rect(), h.get(Role::Label, "Клатч").rect());
+        assert_eq!((large.w, large.h), LARGE);
+        assert!(large.y > title.y && large.y - title.y < ROW, "{large:?} {title:?}");
+        assert!((large.x - title.x).abs() < 1.0);
+        h.click_at((title.x + 100.0, title.y + 5.0));
+        assert!(h.find(Role::Label, "0.mp4").is_some());
+        h.settle();
+        assert!(h.find(Role::Label, "0.mp4").is_none() && h.app.0.library.open.is_empty());
+        assert_eq!(h.get(Role::Image, "Кадр клипа").rect(), small);
+    }
+
+    #[test]
+    fn title_and_tags_are_told_apart() {
+        assert_eq!(split("Клатч #ace за 3 минуты #Fail #ace"), ("Клатч за 3 минуты".into(), vec!["ace".into(), "fail".into()]));
+        assert_eq!(split("#ace"), (String::new(), vec!["ace".into()]));
+    }
+
+    #[test]
+    fn tags_are_renamed_merged_and_dropped() {
+        let mut c = [clip(Path::new("a"), "", &["x", "y"], &[], 1.0), clip(Path::new("b"), "", &["z"], &[], 1.0)];
+        replace_tag(&mut c, "x", Some("y"));
+        assert_eq!((&c[0].tags[..], &c[1].tags[..]), (&["y".to_owned()][..], &["z".to_owned()][..]));
+        replace_tag(&mut c, "y", None);
+        assert!(c[0].tags.is_empty());
+    }
+
+    #[test]
+    fn games_and_tags_add_up() {
+        let p = Path::new("a");
+        let c = [clip(p, "", &["x"], &["Desktop", "Minecraft"], 60.0), clip(p, "", &["x", "y"], &["Minecraft", "Desktop"], 30.0), clip(p, "", &[], &["Desktop"], 5.0)];
+        let all: Vec<&Clip> = c.iter().collect();
+        let games = sums(&all, |c| vec![game(c)]);
+        assert_eq!((games[0].name.as_str(), games[0].clips, games[0].secs, games[1].name.as_str()), ("Minecraft", 2, 90.0, "Desktop"));
+        let tags = sums(&all, |c| c.tags.iter().map(String::as_str).collect());
+        assert_eq!(tags.iter().map(|t| (t.name.as_str(), t.clips)).collect::<Vec<_>>(), [("x", 2), ("y", 1)]);
+        assert_eq!([1, 2, 5, 11, 21, 112].map(clips_text), ["1 клип", "2 клипа", "5 клипов", "11 клипов", "21 клип", "112 клипов"]);
+    }
+
+    #[test]
+    fn files_are_renamed_and_missed() {
+        let dir = std::env::temp_dir().join(format!("clipper-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("2026-12-25 22-30-14 Minecraft.mp4");
+        std::fs::write(&path, "x").unwrap();
+        std::fs::write(dir.join("2026-12-25 22-30-14 Клатч 1в4.mp4"), "other").unwrap();
+        let c = clip(&path, "", &[], &["Minecraft"], 1.0);
+        let new = rename(&c, "Клатч: 1в4").unwrap();
+        assert_eq!(new.file_name().unwrap().to_str().unwrap(), "2026-12-25 22-30-14 Клатч 1в4 (2).mp4");
+        assert!(gone(&path) && !gone(&new) && !gone(Path::new(r"Q:\нет такого диска\a.mp4")));
+        assert!(rename(&c, "Ещё").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Leaves a file in the recycle bin.
+    #[test]
+    #[ignore]
+    fn files_are_recycled() {
+        let path = std::env::temp_dir().join("clipper-test.mp4");
+        std::fs::write(&path, "x").unwrap();
+        assert!(system::recycle(&path) && gone(&path));
+    }
+}

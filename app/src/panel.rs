@@ -1,0 +1,772 @@
+//! The main window: the Doctor, the clips and the settings.
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use cpui::{FileDialog, IconName, Key, Response, Shortcut, Ui};
+
+use crate::Clipper;
+use crate::config::Config;
+use crate::doctor::{self, Check, Facts, Fix, Level};
+use crate::glow::{self, Selection};
+use crate::look::{self, DIM, LINE, RAISED, SOFT, SURFACE, WHITE};
+use crate::text as t;
+use crate::update::{self, State};
+use crate::{lang, nlu, system};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Page {
+    Doctor,
+    Clips,
+    Stats,
+    Settings,
+}
+
+pub struct Panel {
+    pub page: Page,
+    draft: Config,
+    folder: String,
+    pub error: Option<String>,
+    /// Asked of the system now and then, not on every frame.
+    looked: Option<Instant>,
+    autostart: bool,
+    free: Option<u64>,
+    folder_selection: Selection,
+    /// The next keys pressed become the hotkey.
+    recording: bool,
+    /// The maximize button is hovered and pressed.
+    maximize: (bool, bool),
+}
+
+impl Panel {
+    pub fn new(config: &Config) -> Panel {
+        Panel {
+            folder_selection: Selection::default(),
+            recording: false,
+            maximize: (false, false),
+            page: Page::Doctor,
+            draft: config.clone(),
+            folder: config.folder.display().to_string(),
+            error: None,
+            looked: None,
+            autostart: false,
+            free: None,
+        }
+    }
+}
+
+impl Clipper {
+    fn checks(&mut self) -> Vec<Check> {
+        let config = self.config();
+        if self.panel.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            self.panel.looked = Some(Instant::now());
+            self.panel.autostart = system::autostart();
+            self.panel.free = system::free_bytes(&config.folder);
+        }
+        let sound = self.sound.map(|s| s.filter(|(_, at)| at.elapsed() < Duration::from_secs(10)).map(|s| s.0));
+        doctor::checks(&Facts {
+            config: &config,
+            status: self.status.as_ref(),
+            silent: self.status_at.elapsed(),
+            fatal: self.fatal.as_deref(),
+            restarts: self.recorder.as_ref().map_or(0, |r| r.starts().saturating_sub(1)),
+            game: self.game.as_ref(),
+            front: self.front.as_ref(),
+            elevated: self.elevated,
+            hotkey_error: self.hotkey_error.as_deref(),
+            free_bytes: self.panel.free,
+            autostart: self.panel.autostart,
+            sound,
+        })
+    }
+
+    fn mend(&mut self, ui: &mut Ui<'_>, fix: &Fix) {
+        let result = match fix {
+            Fix::ThisIsAGame => self.mark_as(true),
+            Fix::NotAGame => self.mark_as(false),
+            Fix::NextMethod => self.next_method(),
+            Fix::RestartRecorder => {
+                self.restart_recorder();
+                Ok(())
+            }
+            Fix::SmallerBuffer => {
+                let mut c = self.config();
+                c.buffer_secs = (c.buffer_secs * 2 / 3 / 30 * 30).max(30);
+                self.apply(c)
+            }
+            Fix::Autostart => {
+                self.panel.looked = None;
+                system::set_autostart(true)
+            }
+            Fix::Settings => {
+                self.open_settings();
+                Ok(())
+            }
+            Fix::RunAsAdmin => {
+                // Let go of the name first, or the new one would hand over to this and exit.
+                let held = self.instance.take();
+                drop(held);
+                if std::env::current_exe().is_ok_and(|exe| system::open(&exe, "runas", "")) {
+                    ui.quit();
+                    Ok(())
+                } else {
+                    Err(t::not_admin().into())
+                }
+            }
+        };
+        self.panel.error = result.err();
+    }
+
+    fn open_settings(&mut self) {
+        self.panel.draft = self.config();
+        self.panel.folder = self.panel.draft.folder.display().to_string();
+        self.panel.recording = false;
+        self.panel.page = Page::Settings;
+    }
+
+    pub fn panel_ui(&mut self, ui: &mut Ui<'_>) {
+        ui.request_repaint_after(Duration::from_secs(1));
+        ui.set_locale(t::locale());
+        ui.column().fill().children(|ui| {
+            ui.row().w_fill().h(50).pl(20).pr(10).gap(14).items_center().drag_window().children(|ui| {
+                ui.text("Clipper").text_size(15).font_semibold();
+                let mut page = self.panel.page;
+                // The chosen tab is the lighter one, so its colours are not the theme's.
+                let mut theme = ui.theme();
+                (theme.muted, theme.surface) = (SURFACE, look::PICKED);
+                let changed = ui.with_theme(theme, |ui| {
+                    ui.segmented(&mut page).small().aria_label(t::page()).children(|s| {
+                        s.item(Page::Doctor, "Doctor");
+                        s.item(Page::Clips, t::clips());
+                        s.item(Page::Stats, t::stats());
+                        s.item(Page::Settings, t::settings());
+                    })
+                });
+                if changed {
+                    if page == Page::Settings {
+                        self.open_settings();
+                    }
+                    self.panel.page = page;
+                    self.rest();
+                }
+                ui.spacer();
+                look::window_buttons(ui, &mut self.panel.maximize);
+            });
+            ui.column().fill().px(20).pt(4).pb(16).gap(12).children(|ui| {
+                if let Some(error) = self.panel.error.clone() {
+                    ui.row().w_fill().px(12).py(8).gap(10).items_center().bg(SURFACE).border(1, WHITE).rounded(12).children(|ui| {
+                        look::mark(ui, Level::Bad);
+                        ui.text(error).w_fill();
+                        if ui.button(t::close()).icon(IconName::Close).icon_only().small().ghost().clicked() {
+                            self.panel.error = None;
+                        }
+                    });
+                }
+                match self.panel.page {
+                    Page::Doctor => self.doctor_ui(ui),
+                    Page::Clips => self.clips_ui(ui),
+                    Page::Stats => self.stats_ui(ui),
+                    Page::Settings => self.settings_ui(ui),
+                }
+            });
+        });
+    }
+
+    fn doctor_ui(&mut self, ui: &mut Ui<'_>) {
+        let checks = self.checks();
+        let (bad, warnings) = (count(&checks, Level::Bad), count(&checks, Level::Warning));
+        let starting = checks.iter().any(|c| c.level == Level::Waiting && c.name == t::recorder());
+        let title = match (bad, warnings) {
+            (0, _) if starting => t::starting(),
+            (0, 0) => t::all_works(),
+            (0, _) => t::works_but(),
+            _ => t::must_mend(),
+        };
+        let recording = self.game.as_ref().map_or("Desktop", |g| &g.name).to_owned();
+        let mut chosen = None;
+        ui.scroll().fill().children(|ui| {
+            ui.column().w_fill().gap(16).pr(4).children(|ui| {
+                ui.column().w_fill().px(14).py(10).gap(10).bg(SURFACE).border(1, LINE).rounded(14).children(|ui| {
+                    ui.row().w_fill().gap(12).items_center().children(|ui| {
+                        ui.column().w_fill().children(|ui| {
+                            ui.text(title).text_size(30).line_height(36).font_bold().letter_spacing(-0.7);
+                            ui.text(t::recording_now(&recording)).muted().truncate();
+                        });
+                        if ui.button(t::check_all()).primary().loading(self.testing()).clicked() {
+                            self.run_test();
+                        }
+                    });
+                    let (secs, parts) = self.status.as_ref().map_or((0.0, &[][..]), |s| (s.secs, &s.timeline));
+                    let clip = f64::from(self.config.lock().unwrap().default_secs);
+                    ui.column().w_fill().gap(6).children(|ui| {
+                        look::timeline(ui, 8.0, secs, parts, clip);
+                        ui.row().w_fill().children(|ui| {
+                            ui.text(t::time_ago(nlu::clock_text(secs))).text_sm().muted().tabular_nums(true);
+                            ui.spacer();
+                            ui.text(t::now()).text_sm().muted();
+                        });
+                    });
+                    if let Some(result) = &self.test {
+                        let (level, text) = match result {
+                            Ok(text) => (Level::Good, text),
+                            Err(text) => (Level::Bad, text),
+                        };
+                        ui.row().w_fill().gap(10).items_center().children(|ui| {
+                            look::mark(ui, level);
+                            ui.text(text).w_fill();
+                        });
+                    }
+                });
+                let wrong = |c: &&Check| matches!(c.level, Level::Bad | Level::Warning);
+                let first: Vec<&Check> = checks.iter().filter(wrong).collect();
+                let rest: Vec<&Check> = checks.iter().filter(|c| !wrong(c)).collect();
+                for (name, group) in [(t::attention(), first), (t::in_order(), rest)] {
+                    if group.is_empty() {
+                        continue;
+                    }
+                    ui.column().w_fill().children(|ui| {
+                        section(ui, name);
+                        for c in group {
+                            ui.key(c.name, |ui| self.check_ui(ui, c, &mut chosen));
+                        }
+                    });
+                }
+                if ui.button(t::copy_report()).ghost().icon(IconName::Copy).clicked() {
+                    ui.copy_text(self.report(&checks));
+                    ui.toast(t::report_copied());
+                }
+            });
+        });
+        if let Some(fix) = chosen {
+            self.mend(ui, &fix);
+        }
+    }
+
+    fn check_ui(&self, ui: &mut Ui<'_>, c: &Check, chosen: &mut Option<Fix>) {
+        let loud = matches!(c.level, Level::Bad | Level::Warning);
+        ui.row().w_fill().min_h(34).gap(8).items_center().children(|ui| {
+            look::mark(ui, c.level);
+            ui.text(c.name).w(132).font_medium().text_color(if loud { WHITE } else { SOFT });
+            ui.text(&c.text).text_color(if loud { SOFT } else { DIM }).w_fill().truncate().tooltip(&c.text);
+            if let Some(track) = c.track {
+                look::meter(ui, self.sound[track].filter(|(_, at)| at.elapsed() < Duration::from_secs(10)).map(|s| s.0));
+            }
+            if let Some(fix) = &c.fix {
+                let button = ui.button(fix.label()).small();
+                let button = if loud { button } else { button.ghost() };
+                if button.clicked() {
+                    *chosen = Some(fix.clone());
+                }
+            }
+        });
+        ui.separator();
+    }
+
+    fn report(&self, checks: &[Check]) -> String {
+        let mut report = format!("Clipper v{}\n", update::VERSION);
+        for c in checks {
+            report += &format!("[{:?}] {}: {}\n", c.level, c.name, c.text);
+        }
+        for e in &self.failed_encoders {
+            report += &format!("{}\n", t::encoder_failed(e));
+        }
+        let home = std::env::var("USERPROFILE").unwrap_or_default();
+        if home.is_empty() { report } else { report.replace(&home, "~") }
+    }
+
+    fn settings_ui(&mut self, ui: &mut Ui<'_>) {
+        let list = |all: &[(String, String)], first: &str| {
+            let mut out = vec![(String::new(), first.to_owned())];
+            out.extend(all.iter().filter(|(_, id)| id != "default").map(|(name, id)| (id.clone(), name.clone())));
+            out
+        };
+        let monitors = list(&self.monitors, t::main_screen());
+        let microphones = list(&self.microphones, t::windows_default());
+        let languages: Vec<(String, &str)> = [(String::new(), t::language_system())].into_iter().chain(lang::ALL.map(|l| (l.1.to_owned(), l.2))).collect();
+        let mut autostart = self.panel.autostart;
+        if let Some(path) = ui.file_dialog_result("folder").and_then(|p| p.first()) {
+            self.panel.folder = path.display().to_string();
+        }
+        let (status, action) = update_status(&self.update);
+        let (mut install, mut check) = (false, false);
+        let p = &mut self.panel;
+        ui.scroll().fill().children(|ui| {
+            ui.column().w_fill().gap(18).pr(4).children(|ui| {
+                group(ui, t::clip(), |ui| {
+                    setting(ui, true, t::hotkey(), t::hotkey_about(), |ui| {
+                        ui.spacer();
+                        // Past the room around the keys, which is seen only under the pointer.
+                        ui.row().translate(4, 0).children(|ui| hotkey(ui, &mut p.draft.hotkey, &mut p.recording));
+                    });
+                    setting(ui, false, t::clip_length(), t::clip_length_about(), |ui| {
+                        amount(ui, &mut p.draft.default_secs, 5..=600, 5, t::clip_length(), |v| nlu::clock_text(v.into()));
+                    });
+                    setting(ui, false, t::film(), t::film_about(), |ui| {
+                        ui.spacer();
+                        ui.row().translate(8, 0).children(|ui| {
+                            ui.switch(&mut p.draft.film, "").aria_label(t::film());
+                        });
+                    });
+                    setting(ui, false, t::folder(), t::folder_about(), |ui| {
+                        field(ui, &mut p.folder, &mut p.folder_selection, t::clip_folder(), None, false);
+                        if ui.button(t::choose()).icon(IconName::FolderOpen).icon_only().tooltip(t::choose()).clicked() {
+                            ui.show_file_dialog("folder", FileDialog::open_folder());
+                        }
+                    });
+                });
+                group(ui, t::buffer(), |ui| {
+                    setting(ui, true, t::buffer_length(), t::buffer_length_about(), |ui| {
+                        amount(ui, &mut p.draft.buffer_secs, 30..=1800, 30, t::buffer_length(), |v| nlu::clock_text(v.into()));
+                    });
+                    let (usual, most) = p.draft.memory();
+                    setting(ui, false, t::will_take(), &t::will_take_most(megabytes(most)), |ui| {
+                        ui.spacer();
+                        ui.text(format_args!("≈ {}", megabytes(usual))).font_semibold().tabular_nums(true);
+                    });
+                });
+                group(ui, t::picture(), |ui| {
+                    setting(ui, true, t::quality(), t::quality_about(), |ui| {
+                        choice(ui, t::quality(), &mut p.draft.quality, &[(0, t::low()), (1, t::medium()), (2, t::high())]);
+                    });
+                    setting(ui, false, t::size(), "", |ui| {
+                        choice(ui, t::size(), &mut p.draft.height, &[(720, "720p"), (1080, "1080p"), (1440, "1440p")]);
+                    });
+                    setting(ui, false, t::fps(), "", |ui| {
+                        choice(ui, t::fps(), &mut p.draft.fps, &[(30, "30"), (60, "60")]);
+                    });
+                    setting(ui, false, t::codec(), t::codec_about(), |ui| {
+                        choice(ui, t::codec(), &mut p.draft.codec, &[("av1".to_owned(), t::codec_small()), ("hevc".to_owned(), "HEVC"), ("h264".to_owned(), "H.264")]);
+                    });
+                });
+                group(ui, t::sources(), |ui| {
+                    setting(ui, true, t::screen(), t::screen_about(), |ui| {
+                        ui.select(&mut p.draft.monitor, &monitors).w_fill();
+                    });
+                    setting(ui, false, t::microphone(), t::microphone_about(), |ui| {
+                        ui.select(&mut p.draft.microphone, &microphones).w_fill();
+                    });
+                });
+                group(ui, t::system(), |ui| {
+                    setting(ui, true, t::language(), t::language_about(), |ui| {
+                        ui.select(&mut p.draft.lang, &languages).w_fill();
+                    });
+                    setting(ui, false, t::with_windows(), t::at_once(), |ui| {
+                        ui.spacer();
+                        // Past the room it keeps for a label.
+                        let switch = |ui: &mut Ui<'_>| ui.switch(&mut autostart, "").aria_label(t::with_windows()).changed();
+                        if ui.row().translate(8, 0).children(switch) {
+                            p.error = system::set_autostart(autostart).err();
+                            p.autostart = system::autostart();
+                        }
+                    });
+                    setting(ui, false, t::updates(), &status, |ui| {
+                        ui.spacer();
+                        // A build without a key has nothing to check with.
+                        if !update::able() && !cfg!(test) {
+                            return;
+                        }
+                        let name = match action {
+                            Action::Install => t::install_update(),
+                            Action::Page => t::update_page(),
+                            Action::Check | Action::Wait => t::check_updates(),
+                        };
+                        if ui.button(name).disabled(action == Action::Wait).clicked() {
+                            match action {
+                                Action::Install => install = true,
+                                Action::Page => update::open_page(),
+                                Action::Check | Action::Wait => check = true,
+                            }
+                        }
+                        ui.row().translate(8, 0).children(|ui| {
+                            ui.switch(&mut p.draft.updates, "").aria_label(t::updates());
+                        });
+                    });
+                });
+            });
+        });
+        if install {
+            self.install(ui.waker());
+        }
+        if check {
+            self.check_update();
+        }
+        self.panel.draft.folder = PathBuf::from(self.panel.folder.trim());
+        let old = self.config();
+        if self.panel.draft == old {
+            return;
+        }
+        // As wide as the cards, which leave room for the scroll bar.
+        ui.row().w_fill().mr(4).p(8).pl(14).gap(8).items_center().bg(SURFACE).border(1, LINE).rounded(14).children(|ui| {
+            let clears = self.panel.draft.needs_restart(&old);
+            ui.text(if clears { t::will_restart() } else { t::changed() }).text_color(SOFT).w_fill().truncate();
+            if ui.button(t::revert()).ghost().clicked() {
+                self.open_settings();
+            }
+            if ui.button(t::apply()).primary().disabled(self.panel.folder.trim().is_empty()).clicked() {
+                let result = self.apply(self.panel.draft.clone());
+                self.panel.error = result.err().or_else(|| self.hotkey_error.clone());
+                self.panel.looked = None;
+            }
+        });
+    }
+}
+
+/// What the button beside the updates does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    Check,
+    Wait,
+    Install,
+    Page,
+}
+
+fn update_status(state: &State) -> (String, Action) {
+    match state {
+        State::Unknown => (t::version(update::VERSION), Action::Check),
+        State::Checking => (t::version_checking().to_owned(), Action::Wait),
+        State::Latest => (t::version_latest(update::VERSION), Action::Check),
+        State::Loading(v, percent) => (t::version_loading(v, percent), Action::Wait),
+        State::Ready(v) => (t::version_ready(v), Action::Install),
+        State::Failed(v) => (t::version_failed(v), Action::Check),
+        State::Locked(v) => (t::version_locked(v), Action::Page),
+        State::Error(e) => (t::version_error(e), Action::Check),
+    }
+}
+
+fn count(checks: &[Check], level: Level) -> usize {
+    checks.iter().filter(|c| c.level == level).count()
+}
+
+fn section(ui: &mut Ui<'_>, name: &str) {
+    ui.row().w_fill().h(32).children(|ui| {
+        ui.text(name).text_size(15).font_semibold();
+    });
+    ui.separator();
+}
+
+/// Settings that belong together, on a card under their name.
+fn group(ui: &mut Ui<'_>, name: &str, rows: impl FnOnce(&mut Ui<'_>)) {
+    ui.key(name, |ui| {
+        ui.column().w_fill().gap(8).children(|ui| {
+            ui.text(name).text_size(15).font_semibold();
+            ui.column().w_fill().px(14).bg(SURFACE).border(1, LINE).rounded(14).children(rows);
+        });
+    });
+}
+
+/// A setting: what it is on the left, its control on the right.
+fn setting(ui: &mut Ui<'_>, first: bool, name: &str, about: &str, control: impl FnOnce(&mut Ui<'_>)) {
+    ui.key(name, |ui| {
+        if !first {
+            ui.separator();
+        }
+        ui.row().w_fill().min_h(46).py(5).gap(16).items_center().children(|ui| {
+            ui.column().w_fill().gap(3).children(|ui| {
+                ui.text(name).font_medium();
+                if !about.is_empty() {
+                    ui.text(about).text_sm().line_height(look::SMALL_LINE).muted();
+                }
+            });
+            ui.row().w(320).gap(8).items_center().children(control);
+        });
+    });
+}
+
+fn megabytes(mb: u32) -> String {
+    if mb < 1024 { t::mb(mb) } else { t::gb(f64::from(mb) / 1024.0) }
+}
+
+/// A framed text input whose selection has round corners.
+pub fn field(ui: &mut Ui<'_>, text: &mut String, selection: &mut Selection, name: &str, icon: Option<IconName>, focus: bool) -> Response {
+    let frame = ui.row().w_fill().h(32).px(12).gap(8).items_center().bg(SURFACE).border(1, look::PICKED).rounded(9);
+    frame.focus_within(|s| s.border(1, DIM)).children(|ui| {
+        if let Some(icon) = icon {
+            ui.canvas(16, 16).paint(|p| p.icon(icon, cpui::Rect::new(0.0, 0.0, 16.0, 16.0), DIM));
+        }
+        let input = glow::over(ui, selection, text, |_, _, _| {}, |ui, text| {
+            let input = ui.text_input(text).unframed().w_fill().placeholder(name).aria_label(name);
+            if focus { input.autofocus().response() } else { input.response() }
+        });
+        if icon.is_some() && !text.is_empty() && ui.button(t::clear()).icon(IconName::Close).icon_only().small().ghost().tooltip(t::clear()).clicked() {
+            text.clear();
+        }
+        input
+    })
+}
+
+/// A slider with its value written out beside it.
+fn amount(ui: &mut Ui<'_>, value: &mut u32, range: RangeInclusive<u32>, step: u32, name: &str, text: impl Fn(u32) -> String) {
+    ui.slider(value, range).step(step).w_fill().aria_label(name);
+    ui.row().w(64).children(|ui| {
+        ui.spacer();
+        ui.text(text(*value)).font_semibold().tabular_nums(true);
+    });
+}
+
+/// A few choices side by side.
+fn choice<V: PartialEq + Clone>(ui: &mut Ui<'_>, name: &str, value: &mut V, all: &[(V, &str)]) {
+    let mut theme = ui.theme();
+    (theme.muted, theme.surface) = (look::BLACK, look::PICKED);
+    ui.with_theme(theme, |ui| {
+        ui.segmented(value).w_fill().aria_label(name).children(|s| {
+            for (v, text) in all {
+                s.item(v.clone(), text);
+            }
+        });
+    });
+}
+
+/// The keys of a hotkey as they are shown: `alt-f8` is Alt and F8.
+pub fn key_names(hotkey: &str) -> impl Iterator<Item = String> {
+    hotkey.split(['-', '+']).map(|key| {
+        let mut letters = key.chars();
+        letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
+    })
+}
+
+/// The hotkey as keycaps. Pressed, it takes the next combination typed.
+fn hotkey(ui: &mut Ui<'_>, value: &mut String, recording: &mut bool) {
+    if *recording {
+        if ui.take_key(Key::Escape) {
+            *recording = false;
+        } else if let Some(typed) = combinations().find(|c| Shortcut::parse(c).is_some_and(|s| ui.shortcut_pressed(s))) {
+            *value = typed;
+            *recording = false;
+        }
+    }
+    let label = if *recording { t::press_keys() } else { t::change_hotkey() };
+    let (_, pressed) = ui.row().h(36).px(4).gap(4).items_center().rounded(10).hover(|s| s.bg(RAISED)).children_with_response(|ui| {
+        if *recording {
+            ui.row().h(28).px(12).items_center().bg(WHITE).rounded(8).children(|ui| {
+                ui.text(label).text_sm().font_medium().text_color(look::BLACK);
+            });
+            return;
+        }
+        for name in key_names(value) {
+            ui.row().h(28).min_w(32).px(10).items_center().justify_center().bg(look::PICKED).border(1, look::STRONG).rounded(8).children(|ui| {
+                ui.text(name).font_semibold();
+            });
+        }
+    });
+    ui.tooltip_with(&pressed, label);
+    if pressed.clicked() {
+        *recording = !*recording;
+    }
+}
+
+/// Every combination that makes sense for a hotkey: plain function keys, and letters and digits
+/// only with a key that keeps them from being typed.
+fn combinations() -> impl Iterator<Item = String> {
+    let keys = (1..=12).map(|n| format!("f{n}")).chain(('a'..='z').chain('0'..='9').map(String::from));
+    keys.flat_map(|key| {
+        let function = key.len() > 1;
+        ["", "shift-", "alt-", "ctrl-", "ctrl-shift-", "alt-shift-", "ctrl-alt-", "ctrl-alt-shift-"]
+            .into_iter()
+            .skip(if function { 0 } else { 2 })
+            .map(move |mods| format!("{mods}{key}"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Clip;
+    use crate::film;
+    use crate::menu::Menu;
+
+    #[test]
+    fn every_combination_is_a_shortcut() {
+        assert!(combinations().all(|c| Shortcut::parse(&c).is_some()));
+        assert!(combinations().any(|c| c == "alt-f8") && !combinations().any(|c| c == "a" || c == "shift-a"));
+    }
+
+    /// Draws every screen with the system's fonts into the folder `OUT`, as raw BGRA:
+    /// `OUT=folder cargo test pictures -- --ignored`. `TAG=de` draws them in another language.
+    #[test]
+    #[ignore]
+    fn pictures() {
+        use crate::popup::{self, Popup};
+        use crate::recorder::{Segment, Status};
+        const MARGIN_LEFT: f32 = 40.0;
+        let out = PathBuf::from(std::env::var("OUT").unwrap());
+        let tag = std::env::var("TAG").unwrap_or_default();
+        lang::choose(&tag);
+        enum Screen {
+            Popup(Popup),
+            Toast(String, bool),
+            Menu(Menu),
+            Panel(Box<Clipper>),
+        }
+        impl cpui::App for Screen {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                match self {
+                    Screen::Popup(p) => drop(p.show(ui)),
+                    Screen::Toast(text, bad) => popup::toast(ui, text, *bad),
+                    Screen::Menu(m) => _ = m.show(ui),
+                    Screen::Panel(app) => app.panel_ui(ui),
+                }
+            }
+        }
+        /// With the dialog of trimming open.
+        struct Opened(Screen);
+        impl cpui::App for Opened {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if !ui.is_dialog_open("trim") {
+                    ui.open_dialog("trim");
+                }
+                self.0.ui(ui);
+            }
+        }
+        let draw = |name: &str, size: (f32, f32), screen: &mut Screen| {
+            let mut target = cpui::Offscreen::with_fonts(size.0, size.1, 1.5, &look::fonts()).unwrap();
+            if !matches!(screen, Screen::Panel(_)) {
+                target = target.transparent(true);
+            }
+            let mut ctx = cpui::Context::new(look::theme());
+            for _ in 0..4 {
+                ctx.frame(&mut target, screen);
+                if matches!(screen, Screen::Popup(_) | Screen::Menu(_)) {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            }
+            let s = target.snapshot();
+            let bytes: Vec<u8> = s.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
+            std::fs::write(out.join(format!("{name}-{}x{}.bgra", s.width, s.height)), bytes).unwrap();
+        };
+        let seg = |name: &str, from, to| Segment { name: name.into(), from, to };
+        let timeline = vec![seg("Desktop", 300.0, 130.0), seg("Lethal Company", 130.0, 0.0)];
+        let mut p = Popup::new(1, "Lethal Company".into(), 30.0, [0, 0, 1920, 1080], true);
+        p.marked = Some((300.0, timeline.clone()));
+        p.tags = vec!["смешное".into()];
+        let frames: Vec<film::Frame> = (0..26).map(|i| film::tests::scene(f64::from(i) * 12.0)).collect();
+        let face = p.face(30.0);
+        assert!(face.is_none());
+        p.set_frames(frames.clone());
+        // The light on what was understood, from the moment it is typed.
+        let mut target = cpui::Offscreen::with_fonts(p.size().0, p.size().1, 1.5, &look::fonts()).unwrap().transparent(true);
+        let mut ctx = cpui::Context::new(look::theme());
+        let mut screen = Screen::Popup(p);
+        let mut take = |name: &str, frames: usize, act: &dyn Fn(&mut Popup, &mut cpui::Context)| {
+            if let Screen::Popup(p) = &mut screen {
+                act(p, &mut ctx);
+            }
+            for i in 0..frames {
+                ctx.frame(&mut target, &mut screen);
+                let s = target.snapshot();
+                let bytes: Vec<u8> = s.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
+                std::fs::write(out.join(format!("film-{name}{i:02}-{}x{}.bgra", s.width, s.height)), bytes).unwrap();
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        };
+        let typed = |text: &'static str| move |_: &mut Popup, ctx: &mut cpui::Context| ctx.input.text.push_str(text);
+        take("a", 14, &|_, _| {});
+        take("b", 30, &typed("Клатч 1в4 последние 3 минуты"));
+        take("c", 30, &typed(" #см"));
+        take("d", 30, &|_, ctx| ctx.input.push_key(Key::Tab));
+        take("e", 30, &|_, ctx| ctx.input.push_key(Key::Down));
+        // Dragged from where the start is to the middle.
+        take("h", 24, &|_, ctx| {
+            ctx.input.pointer = Some((325.0, 130.0));
+            (ctx.input.pressed, ctx.input.down) = (true, true);
+        });
+        take("i", 30, &|_, ctx| {
+            ctx.input.pressed = false;
+            ctx.input.pointer = Some((450.0, 130.0));
+        });
+        take("j", 14, &|_, ctx| (ctx.input.released, ctx.input.down) = (true, false));
+        take("k", 8, &|_, ctx| ctx.input.pointer = Some((MARGIN_LEFT + 170.0 / 300.0 * 640.0, 130.0)));
+        take("f", 24, &|p, _| p.leave());
+        take("g", 20, &|p, _| p.finish("Сохранено · 2:46 · 84.2 МБ".into(), false));
+        take("l", 40, &|p, _| p.finish(t::not_saved(t::mark_gone()), true));
+        let mut p = Popup::new(1, "Lethal Company".into(), 30.0, [0, 0, 1920, 1080], false);
+        p.marked = Some((300.0, timeline.clone()));
+        p.set_frames(frames.clone());
+        draw("plain", p.size(), &mut Screen::Popup(p));
+        for (name, keys) in [("tray", "Alt+F8"), ("tray-wide", "Ctrl+Alt+Shift+F12"), ("tray-bare", "")] {
+            let menu = Menu::new(1, (0, 0), keys.into(), (name == "tray-wide").then_some(2));
+            draw(name, menu.options().size, &mut Screen::Menu(menu.example()));
+        }
+        draw("toast", popup::TOAST, &mut Screen::Toast(t::saved("3:01", 84.2), false));
+        draw("toast-bad", popup::TOAST, &mut Screen::Toast(t::not_saved(t::not_running()), true));
+        draw("toast-gone", popup::TOAST, &mut Screen::Toast(t::not_saved(t::mark_gone()), true));
+        draw("toast-list", popup::TOAST, &mut Screen::Toast(t::not_listed(std::io::Error::from_raw_os_error(5)), true));
+
+        let mut app = Clipper::new(None, true);
+        lang::choose(&tag);
+        app.hotkey_error = None;
+        app.update = State::Ready(2);
+        app.status = Some(Status {
+            timeline, secs: 300.0, bytes: 90 << 20, encoder: "obs_nvenc_hevc_tex".into(), mode: "game".into(), bright: Some(200), active: true, ram: 290 << 20, ..Status::default()
+        });
+        app.sound = [Some((-12.0, Instant::now())), Some((-18.0, Instant::now())), None, Some((-30.0, Instant::now()))];
+        let clip = |title: &str, tags: &[&str], sources: &[&str], secs| Clip {
+            path: PathBuf::new(), title: title.into(), tags: tags.iter().map(|t| t.to_string()).collect(), sources: sources.iter().map(|t| t.to_string()).collect(),
+            secs, bytes: 84 << 20, time: "2026-12-25 22-30-15".into(), ..Clip::default()
+        };
+        app.clips = vec![clip("", &[], &["Roblox"], 30.0), clip("Упал в яму", &["fail"], &["Lethal Company"], 45.0), clip("Клатч 1в4", &["ace", "смешное"], &["Desktop", "Lethal Company"], 181.0)];
+        let mut screen = Screen::Panel(Box::new(app));
+        if let Screen::Panel(app) = &mut screen {
+            // Two with a picture, one without.
+            for (i, c) in app.clips.iter_mut().enumerate() {
+                c.path = PathBuf::from(format!("2026-12-25 22-30-15 The last one of the team against four {i}.mp4"));
+                let face = film::face(&frames[i * 5..], 90.0).and_then(|g| film::face_bitmap(&g)).filter(|_| i > 0);
+                app.library.faces.insert(c.path.clone(), face);
+            }
+        }
+        for page in [Page::Doctor, Page::Clips, Page::Stats, Page::Settings] {
+            if let Screen::Panel(app) = &mut screen {
+                app.panel.page = page;
+                app.panel.draft = app.config();
+                app.panel.draft.quality = 2;
+            }
+            if page == Page::Clips {
+                // Its menu, the tags in that, and the dialog.
+                let mut target = cpui::Offscreen::with_fonts(760.0, 720.0, 1.5, &look::fonts()).unwrap();
+                let mut ctx = cpui::Context::new(look::theme());
+                let mut step = |name: &str, at: Option<(f32, f32)>, press: bool| {
+                    ctx.input.pointer = at.or(ctx.input.pointer);
+                    for down in [press, false] {
+                        (ctx.input.pressed, ctx.input.released, ctx.input.down) = (down, press && !down, down);
+                        ctx.frame(&mut target, &mut screen);
+                    }
+                    for _ in 0..12 {
+                        (ctx.input.pressed, ctx.input.released) = (false, false);
+                        ctx.frame(&mut target, &mut screen);
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                    let s = target.snapshot();
+                    let bytes: Vec<u8> = s.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
+                    std::fs::write(out.join(format!("menu-{name}-{}x{}.bgra", s.width, s.height)), bytes).unwrap();
+                };
+                step("0", None, false);
+                step("open", Some((400.0, 244.0)), true);
+                step("shut", None, true);
+                step("1", Some((714.0, 128.0)), true);
+                step("2", Some((620.0, 314.0)), false);
+                step("3", Some((620.0, 259.0)), true);
+                // Trimming, with pictures and without.
+                for (name, frames, end) in [("trim", &frames[..13], false), ("trim-end", &frames[..13], true), ("trim-bare", &[], false)] {
+                    if let Screen::Panel(app) = &mut screen {
+                        app.library.trim = Some(crate::trim::tests::example(frames.to_vec(), end));
+                    }
+                    let mut target = cpui::Offscreen::with_fonts(760.0, 720.0, 1.5, &look::fonts()).unwrap();
+                    let mut ctx = cpui::Context::new(look::theme());
+                    let mut opened = Opened(std::mem::replace(&mut screen, Screen::Toast(String::new(), false)));
+                    for _ in 0..12 {
+                        ctx.frame(&mut target, &mut opened);
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                    screen = opened.0;
+                    let s = target.snapshot();
+                    let bytes: Vec<u8> = s.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
+                    std::fs::write(out.join(format!("{name}-{}x{}.bgra", s.width, s.height)), bytes).unwrap();
+                }
+                if let Screen::Panel(app) = &mut screen {
+                    app.library.trim = None;
+                }
+            }
+            draw(&format!("{page:?}"), (760.0, if page == Page::Settings { 1380.0 } else { 720.0 }), &mut screen);
+            draw(&format!("{page:?}-narrow"), (600.0, 720.0), &mut screen);
+        }
+    }
+}

@@ -1,0 +1,214 @@
+//! Encoded packets of the last minutes, and writing a stretch of them to a file through
+//! OBS's own muxer process.
+use std::collections::VecDeque;
+use std::io::Write;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct Packet {
+    pub data: Arc<[u8]>,
+    pub pts: i64,
+    pub dts: i64,
+    pub timebase: i64,
+    pub dts_usec: i64,
+    /// When it was captured, on the clock of `os_gettime_ns`, in microseconds.
+    pub at: i64,
+    pub track: usize,
+    pub video: bool,
+    pub keyframe: bool,
+}
+
+#[derive(Default)]
+pub struct Ring {
+    pub packets: VecDeque<Packet>,
+    pub bytes: usize,
+    pub max_usec: i64,
+    pub max_bytes: usize,
+}
+
+impl Ring {
+    pub fn push(&mut self, packet: Packet) {
+        let now = packet.at;
+        self.bytes += packet.data.len();
+        self.packets.push_back(packet);
+        while self.bytes > self.max_bytes || self.span(now) > self.max_usec {
+            if !self.drop_front() {
+                break;
+            }
+        }
+    }
+
+    fn span(&self, now: i64) -> i64 {
+        self.packets.front().map_or(0, |p| now - p.at)
+    }
+
+    /// Drops one group of pictures, so the buffer always starts at a keyframe. False if only the
+    /// group being recorded is left.
+    fn drop_front(&mut self) -> bool {
+        let next = self.packets.iter().skip(1).position(|p| p.video && p.keyframe);
+        let Some(next) = next else { return false };
+        for packet in self.packets.drain(..=next) {
+            self.bytes -= packet.data.len();
+        }
+        true
+    }
+
+    pub fn seconds(&self) -> f64 {
+        self.packets.back().map_or(0.0, |p| self.span(p.at).max(0) as f64 / 1e6)
+    }
+
+    pub fn clear(&mut self) {
+        self.packets = VecDeque::new();
+        self.bytes = 0;
+    }
+
+    /// What was captured up to `until`.
+    pub fn snapshot(&self, until: i64) -> Vec<Packet> {
+        self.packets.iter().filter(|p| p.at <= until).cloned().collect()
+    }
+}
+
+/// The last `usec` of `packets`, starting at the keyframe at or before that moment, with times
+/// from zero. Also gives the length in seconds.
+pub fn cut(packets: &[Packet], until: i64, usec: i64) -> Option<(Vec<Packet>, f64)> {
+    let start = until - usec;
+    let keys = || packets.iter().filter(|p| p.video && p.keyframe);
+    let first = keys().rfind(|p| p.at <= start).or_else(|| keys().next())?;
+    let (pts0, from) = (first.pts, first.pts * 1_000_000 / first.timebase);
+    let (dts0, last) = (first.dts, packets.iter().rfind(|p| p.video)?);
+    let seconds = (last.pts - pts0) as f64 / first.timebase as f64;
+    let mut out: Vec<Packet> = packets
+        .iter()
+        .filter(|p| if p.video { p.dts >= dts0 } else { p.pts * 1_000_000 / p.timebase >= from })
+        .cloned()
+        .collect();
+    for p in &mut out {
+        let offset = if p.video { pts0 } else { from * p.timebase / 1_000_000 };
+        p.pts -= offset;
+        p.dts -= offset;
+        p.dts_usec = p.dts * 1_000_000 / p.timebase;
+    }
+    out.sort_by_key(|p| p.dts_usec);
+    Some((out, seconds))
+}
+
+/// What the muxer is told about the streams.
+#[derive(Clone)]
+pub struct Streams {
+    pub video_codec: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub video_header: Vec<u8>,
+    pub audio: Vec<AudioTrack>,
+}
+
+#[derive(Clone)]
+pub struct AudioTrack {
+    pub name: &'static str,
+    pub bitrate: i64,
+    pub frame_size: usize,
+    pub priming: u32,
+    pub header: Vec<u8>,
+}
+
+fn write_packet(out: &mut impl Write, pts: i64, dts: i64, track: usize, video: bool, key: bool, data: &[u8]) -> std::io::Result<()> {
+    // struct ffm_packet_info
+    let mut info = [0u8; 32];
+    info[0..8].copy_from_slice(&pts.to_le_bytes());
+    info[8..16].copy_from_slice(&dts.to_le_bytes());
+    info[16..20].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    info[20..24].copy_from_slice(&(track as u32).to_le_bytes());
+    info[24..28].copy_from_slice(&(!video as u32).to_le_bytes());
+    info[28] = key as u8;
+    out.write_all(&info)?;
+    out.write_all(data)
+}
+
+pub fn write_file(path: &Path, s: &Streams, packets: &[Packet]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("obs-ffmpeg-mux.exe");
+    let mut cmd = Command::new(exe);
+    cmd.arg(path).arg("1").arg(s.audio.len().to_string()).arg(&s.video_codec);
+    // Bitrate (unknown), size, BT.709 limited range, left chroma, no HDR, frame rate, codec tag.
+    let tag = if s.video_codec == "hevc" { u32::from_le_bytes(*b"hvc1") } else { 0 };
+    for n in [0, s.width, s.height, 1, 1, 1, 1, 1, 0, s.fps, 1, tag] {
+        cmd.arg(n.to_string());
+    }
+    cmd.arg("aac");
+    for a in &s.audio {
+        cmd.arg(a.name).arg(a.bitrate.to_string()).arg("48000");
+        cmd.arg(a.frame_size.to_string()).arg(a.priming.to_string()).arg("2");
+    }
+    cmd.arg("").arg("movflags=faststart");
+    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000);
+    let mut child = cmd.spawn().map_err(|e| format!("obs-ffmpeg-mux: {e}"))?;
+    let mut write = || -> std::io::Result<()> {
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, child.stdin.take().expect("piped"));
+        write_packet(&mut out, 0, 0, 0, true, false, &s.video_header)?;
+        for (i, a) in s.audio.iter().enumerate() {
+            write_packet(&mut out, 0, 0, i, false, false, &a.header)?;
+        }
+        for p in packets {
+            write_packet(&mut out, p.pts, p.dts, p.track, p.video, p.keyframe, &p.data)?;
+        }
+        out.flush()
+    };
+    let written = write();
+    let status = child.wait().map_err(|e| e.to_string())?;
+    written.map_err(|e| format!("writing was interrupted: {e} (muxer: {status})"))?;
+    if !status.success() {
+        return Err(format!("the muxer ended with an error: {status}"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stream(seconds: i64) -> Vec<Packet> {
+        let mut v = Vec::new();
+        for i in 0..seconds * 60 {
+            let at = i * 1_000_000 / 60;
+            let data: Arc<[u8]> = vec![0; 100].into();
+            v.push(Packet { data, pts: i, dts: i - 2, timebase: 60, dts_usec: 0, at, track: 0, video: true, keyframe: i % 120 == 0 });
+        }
+        for i in 0..seconds * 48000 / 1024 {
+            let at = i * 1024 * 1_000_000 / 48000;
+            v.push(Packet { data: vec![0; 10].into(), pts: i * 1024, dts: i * 1024, timebase: 48000, dts_usec: 0, at, track: 0, video: false, keyframe: true });
+        }
+        v.sort_by_key(|p| p.at);
+        v
+    }
+
+    #[test]
+    fn cut_starts_at_a_keyframe_and_covers_the_request() {
+        let (out, seconds) = cut(&stream(60), 60_000_000, 15_000_000).unwrap();
+        assert!((15.0..=17.1).contains(&seconds), "{seconds}");
+        let v = out.iter().find(|p| p.video).unwrap();
+        assert!(v.keyframe && v.pts == 0);
+        let a = out.iter().find(|p| !p.video).unwrap();
+        assert!((0..1024).contains(&a.pts), "{}", a.pts);
+    }
+
+    #[test]
+    fn asking_for_more_than_there_is_gives_everything() {
+        let (_, seconds) = cut(&stream(10), 10_000_000, 180_000_000).unwrap();
+        assert!((9.9..=10.0).contains(&seconds));
+    }
+
+    #[test]
+    fn ring_keeps_to_its_limits_and_starts_at_a_keyframe() {
+        let mut ring = Ring { max_usec: 10_000_000, max_bytes: usize::MAX, ..Ring::default() };
+        stream(60).into_iter().for_each(|p| ring.push(p));
+        assert!((7.9..=10.0).contains(&ring.seconds()), "{}", ring.seconds());
+        assert!(ring.packets[0].video && ring.packets[0].keyframe);
+        assert_eq!(ring.bytes, ring.packets.iter().map(|p| p.data.len()).sum::<usize>());
+        let mut ring = Ring { max_usec: i64::MAX, max_bytes: 50_000, ..Ring::default() };
+        stream(60).into_iter().for_each(|p| ring.push(p));
+        assert!(ring.bytes <= 50_000);
+    }
+}
