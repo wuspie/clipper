@@ -662,7 +662,7 @@ impl App for Clipper {
             app.quit();
         }
         if self.toast.as_ref().is_some_and(|t| !t.placed) && self.popup.is_none() {
-            app.open_window(popup::toast_window(), popup::options(t::window_saved(), popup::TOAST, false));
+            app.open_window(popup::toast_window(), popup::toast_options());
         }
     }
 }

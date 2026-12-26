@@ -51,6 +51,13 @@ pub fn options(title: &str, size: (f32, f32), focused: bool) -> Options {
     o.always_on_top(true).skip_taskbar(true).focused(focused)
 }
 
+/// Of the window of a note. What is under it is to be clicked, and it is opened so: a window that
+/// lets the pointer through only once it is shown is black around the card until it is drawn again,
+/// and a note is drawn once.
+pub fn toast_options() -> Options {
+    options(t::window_saved(), TOAST, false).click_through(true)
+}
+
 /// The window after Enter.
 struct Leaving {
     since: Instant,
@@ -534,8 +541,6 @@ fn note_ui(ui: &mut Ui<'_>, text: &str, level: Level) {
 
 /// A note in a window of its own, for what no save window is there to say.
 pub fn toast(ui: &mut Ui<'_>, text: &str, bad: bool) {
-    // Around the card the window is empty, and what is under it is to be clicked.
-    ui.set_click_through(true);
     let size = note_size(text);
     ui.column().fill().pt(MARGIN).items_center().children(|ui| {
         ui.row().size(size.0, size.1).px(14).gap(8).items_center().bg(BLACK).border(1, look::LINE).rounded(16).shadow_lg().children(|ui| {
@@ -623,6 +628,12 @@ mod tests {
         }
         h.key(Key::Enter);
         assert_eq!(h.app.1, Some(Outcome::Save));
+    }
+
+    #[test]
+    fn a_note_is_opened_click_through() {
+        let o = toast_options();
+        assert!(o.transparent && o.click_through && !o.focused);
     }
 
     #[test]
