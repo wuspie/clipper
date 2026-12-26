@@ -1,4 +1,4 @@
-# A tag such as v2 makes a draft of the release Clipper v2, which is published by hand. Started by
+# A tag such as v2 makes a draft of the release v2, which is published by hand. Started by
 # hand, without a tag, it does the same but for the draft: the files are at the bottom of the run.
 name: Release
 
@@ -75,4 +75,4 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - run: gh run download "$GITHUB_RUN_ID" --name release --dir release
-      - run: gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "Clipper $GITHUB_REF_NAME" --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
