@@ -1,14 +1,12 @@
-<div align="center">
+# <img src="app/assets/icon.svg" width="48" align="absmiddle" alt=""> Clipper
 
-<img src="app/assets/icon.svg" width="96" alt="">
-
-# Clipper
+[![Release](https://img.shields.io/github/v/release/wuspie/clipper?label=Release&logo=github&logoColor=white&color=black)](https://github.com/wuspie/clipper/releases/latest)
+![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-black)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-black)](LICENSE)
 
 Keeps the last minutes of your screen or game in memory<br>and saves them when you press a key.
 
 [Download](https://github.com/wuspie/clipper/releases/latest)
-
-</div>
 
 ## Use
 
