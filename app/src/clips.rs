@@ -442,6 +442,11 @@ impl Library {
         self.picked = self.faces.keys().filter(|p| !p.to_string_lossy().contains(" 0.")).cloned().collect();
     }
 
+    /// Forgets the clip that is unfolded, with its pictures.
+    pub fn fold(&mut self) {
+        self.open.clear();
+    }
+
     fn unpick(&mut self) {
         self.picked.clear();
         self.anchor = None;
@@ -506,6 +511,27 @@ impl Clipper {
         if let Err(e) = config::save_clips(&self.clips) {
             self.panel.error = Some(t::list_not_saved(e));
         }
+    }
+
+    /// Puts `clip` in the place of the one with the same path, whose file is at `old`, in the recycle
+    /// bin or not.
+    pub fn take_place(&mut self, clip: Clip, old: PathBuf, recycled: bool) {
+        let l = &mut self.library;
+        l.faces.remove(&clip.path);
+        l.looked = None;
+        if recycled {
+            // Its clip stays in the list, as that of any file there.
+            l.missing.lock().unwrap().insert(old.clone());
+        } else {
+            self.panel.error = Some(t::not_recycled(old.display()));
+        }
+        self.change(|clips| match clips.iter().position(|c| c.path == clip.path) {
+            Some(i) => {
+                clips[i].path = old;
+                clips.insert(i + 1, clip);
+            }
+            None => clips.push(clip),
+        });
     }
 
     /// Closes the file of the clip that is unfolded.

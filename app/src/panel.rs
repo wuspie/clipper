@@ -817,8 +817,8 @@ mod tests {
                 step("open", Some((400.0, 244.0)), true);
                 step("shut", None, true);
                 step("1", Some((714.0, 128.0)), true);
-                step("2", Some((620.0, 314.0)), false);
-                step("3", Some((620.0, 259.0)), true);
+                step("2", Some((620.0, 370.0)), false);
+                step("3", Some((620.0, 314.0)), true);
                 // Trimming, with pictures and without.
                 for (name, frames, end) in [("trim", &frames[..13], false), ("trim-end", &frames[..13], true), ("trim-bare", &[], false)] {
                     if let Screen::Panel(app) = &mut screen {

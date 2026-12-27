@@ -115,7 +115,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `app/src/panel.rs`: the main window: its pages, the Doctor page and the settings.
 - `app/src/clips.rs`: the clips and statistics pages, and what is done with clips and tags.
 - `app/src/bin.rs`: finding files in the recycle bin of Windows and putting them back.
-- `app/src/trim.rs`: the dialog that trims a saved clip into a new one.
+- `app/src/trim.rs`: the dialog that trims a saved clip into a new one or in its place.
 - `app/src/mp4.rs`: cutting an MP4 file at keyframes without encoding it again.
 - `app/src/frames.rs`: pictures out of a saved clip, asked of a process of `clipper-rec.exe`.
 - `app/src/shrink.rs`: the small copy of a clip for Discord, asked of a process of `clipper-rec.exe`.

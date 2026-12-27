@@ -155,6 +155,10 @@ pub fn save_face(path: &Path, grey: &[u8]) -> std::io::Result<()> {
     fs::write(file, grey)
 }
 
+pub fn drop_face(path: &Path) {
+    let _ = fs::remove_file(face_file(path));
+}
+
 /// For a clip that is now at `new`.
 pub fn move_face(old: &Path, new: &Path) {
     // Only a picture for the list.

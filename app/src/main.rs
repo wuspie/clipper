@@ -53,7 +53,7 @@ enum Message {
     Recorder(Event),
     Seen(Seen),
     /// How trimming the clip at this path went, and the new clip.
-    Trimmed(PathBuf, Result<Clip, String>),
+    Trimmed(PathBuf, Result<trim::Trimmed, String>),
     /// How the copy for Discord of this number goes.
     Shrunk(u64, shrink::Report),
     Update(update::State),

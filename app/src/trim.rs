@@ -1,5 +1,6 @@
 //! Trimming a clip that is already saved: the dialog with its pictures and two grips. What is
-//! between them becomes a clip of its own, and the one it is from stays as it is.
+//! between them becomes a clip of its own, or takes the place of the one it is from, which goes to the
+//! recycle bin.
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -57,7 +58,16 @@ pub struct Trim {
     /// By which point from the cut a grip is held.
     grip: Option<f32>,
     working: bool,
+    /// The reader is closed, as an open file cannot be renamed.
+    let_go: bool,
     error: Option<String>,
+}
+
+/// What was made of a clip.
+pub struct Trimmed {
+    clip: Clip,
+    /// Where the file of the clip it replaced is, and whether it is in the recycle bin.
+    old: Option<(PathBuf, bool)>,
 }
 
 impl Trim {
@@ -73,8 +83,8 @@ impl Trim {
             let loaded = Movie::open(&from);
             *to.lock().unwrap() = Some(loaded);
         });
-        let reader = Reader::start(&path, ((LARGE.0 * FINE) as usize, (LARGE.1 * FINE) as usize), move || waker.wake());
-        Trim { path, loading, movie: None, reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, from: 0.0, to: 0.0, end: false, grip: None, working: false, error: None }
+        let reader = read(&path, waker);
+        Trim { path, loading, movie: None, reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, from: 0.0, to: 0.0, end: false, grip: None, working: false, let_go: false, error: None }
     }
 
     fn load(&mut self, ui: &mut Ui<'_>) {
@@ -121,9 +131,13 @@ impl Trim {
         self.movie.as_ref().is_some_and(|m| self.from > m.keys[0] + 1e-6 || self.to < m.secs - 1e-6)
     }
 
-    /// Returns whether to save, and whether to open the clip.
-    fn show(&mut self, ui: &mut Ui<'_>) -> (bool, bool) {
+    /// Returns whether to save, in place of the clip or not, and whether to open it.
+    fn show(&mut self, ui: &mut Ui<'_>) -> (Option<bool>, bool) {
         self.load(ui);
+        if self.let_go && !self.working {
+            // The clip could not be replaced.
+            (self.reader, self.let_go) = (read(&self.path, ui.waker()), false);
+        }
         // While a time is typed, they move its caret.
         if !self.working && !self.typed.iter().any(|t| t.open) {
             for (key, on) in [(Key::Left, false), (Key::Right, true)] {
@@ -132,7 +146,7 @@ impl Trim {
                 }
             }
         }
-        let (mut save, mut open) = (false, false);
+        let (mut save, mut open) = (None, false);
         ui.column().w_fill().gap(12).children(|ui| {
             self.picture(ui);
             self.strip(ui);
@@ -150,13 +164,19 @@ impl Trim {
             });
             ui.text(t::trim_hint()).text_sm().line_height(look::SMALL_LINE).muted();
             ui.row().w_fill().gap(8).children(|ui| {
-                open = ui.button(t::open_clip()).icon(IconName::Play).ghost().clicked();
+                open = ui.button(t::open_clip()).icon(IconName::Play).icon_only().ghost().tooltip(t::open_clip()).clicked();
                 ui.spacer();
                 if ui.button(t::cancel()).ghost().clicked() {
                     ui.close_dialog(DIALOG);
                 }
+                let idle = self.working || !self.changed();
+                if ui.button(t::replace_clip()).disabled(idle).tooltip(t::replace_about()).clicked() {
+                    save = Some(true);
+                }
                 let name = if self.working { t::trimming() } else { t::save_copy() };
-                save = ui.button(name).primary().disabled(self.working || !self.changed()).clicked();
+                if ui.button(name).primary().disabled(idle).clicked() {
+                    save = Some(false);
+                }
             });
         });
         (save, open)
@@ -313,10 +333,37 @@ fn seconds(text: &str) -> Option<f64> {
     Some(f64::from(minutes.parse::<u32>().ok()?) * 60.0 + rest.parse::<f64>().ok()?)
 }
 
-/// Makes the part of `clip` a clip with a file of its own beside it.
-fn cut(movie: &Movie, clip: &Clip, from: f64, to: f64) -> Result<Clip, String> {
+fn read(path: &Path, waker: cpui::Waker) -> Reader {
+    Reader::start(path, ((LARGE.0 * FINE) as usize, (LARGE.1 * FINE) as usize), move || waker.wake())
+}
+
+/// A free name beside `clip`, which is its own with `more`.
+fn beside(clip: &Clip, more: &str) -> PathBuf {
     let stem = clip.path.file_stem().unwrap_or_default().to_string_lossy();
-    let path = clips::free_path(&clip.path, &stem, |_| false);
+    clips::free_path(&clip.path, &format!("{stem}{more}"), |_| false)
+}
+
+/// Puts the part of `clip` in its place. Until that is there, the whole one is not touched; then it
+/// goes to the recycle bin by a name of its own, so that it can be restored beside its part.
+fn replace(movie: &Movie, clip: &Clip, from: f64, to: f64, recycle: impl Fn(&Path) -> bool) -> Result<Trimmed, String> {
+    let part = cut(movie, clip, from, to, beside(clip, "~"))?;
+    let old = beside(clip, "");
+    let swapped = std::fs::rename(&clip.path, &old).and_then(|()| {
+        std::fs::rename(&part.path, &clip.path).inspect_err(|_| drop(std::fs::rename(&old, &clip.path)))
+    });
+    if let Err(e) = swapped {
+        let _ = std::fs::remove_file(&part.path);
+        film::drop_face(&part.path);
+        return Err(format!("{e} {}", t::maybe_open()));
+    }
+    film::move_face(&clip.path, &old);
+    film::move_face(&part.path, &clip.path);
+    let recycled = recycle(&old);
+    Ok(Trimmed { clip: Clip { path: clip.path.clone(), ..part }, old: Some((old, recycled)) })
+}
+
+/// Makes the part of `clip` a clip with a file of its own at `path`.
+fn cut(movie: &Movie, clip: &Clip, from: f64, to: f64, path: PathBuf) -> Result<Clip, String> {
     let (secs, bytes) = movie.cut(from, to, &path)?;
     // Out of a few of its last moments. Only a picture for the list, which may as well be the old one.
     let moments = [1.0, 4.0, 7.0, 10.0, 13.0].into_iter().filter(|ago| *ago <= secs);
@@ -349,12 +396,22 @@ impl Clipper {
         }
         // As it is by now: it could be renamed since, but not while the dialog is open.
         let clip = self.clips.iter().find(|c| c.path == trim.path);
-        if let (true, Some(clip), Some(movie)) = (save, clip, &trim.movie) {
+        if let (Some(in_place), Some(clip), Some(movie)) = (save, clip, &trim.movie) {
             (trim.working, trim.error) = (true, None);
+            let reader = in_place.then(|| std::mem::replace(&mut trim.reader, Reader::closed()));
+            if in_place {
+                trim.let_go = true;
+                self.library.fold();
+            }
             let (clip, movie) = (clip.clone(), movie.clone());
             let (from, to, post, waker) = (trim.from, trim.to, self.post.clone(), ui.waker());
             std::thread::spawn(move || {
-                let result = cut(&movie, &clip, from, to);
+                let result = if in_place {
+                    reader.into_iter().for_each(Reader::close);
+                    replace(&movie, &clip, from, to, system::recycle)
+                } else {
+                    cut(&movie, &clip, from, to, beside(&clip, "")).map(|clip| Trimmed { clip, old: None })
+                };
                 let _ = post.send(Message::Trimmed(clip.path, result));
                 waker.wake();
             });
@@ -365,12 +422,15 @@ impl Clipper {
         }
     }
 
-    pub fn on_trimmed(&mut self, from: &Path, result: Result<Clip, String>) {
+    pub fn on_trimmed(&mut self, from: &Path, result: Result<Trimmed, String>) {
         let dialog = self.library.trim.as_mut().filter(|t| t.working && t.path == from);
         match result {
-            Ok(clip) => {
+            Ok(Trimmed { clip, old }) => {
                 if dialog.is_some() {
                     self.library.trim = None;
+                }
+                if let Some((old, recycled)) = old {
+                    return self.take_place(clip, old, recycled);
                 }
                 if let Err(e) = config::add_clip(&clip) {
                     self.panel.error = Some(t::trimmed_not_listed(e));
@@ -518,6 +578,53 @@ pub mod tests {
     }
 
     #[test]
+    fn a_clip_is_replaced_by_its_part() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("clipper-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("2026-12-25 22-30-15 Клатч.mp4");
+        let old = dir.join("2026-12-25 22-30-15 Клатч (2).mp4");
+        crate::mp4::tests::sample_file(&path, 20);
+        let whole = std::fs::read(&path).unwrap();
+        let files = || std::fs::read_dir(&dir).unwrap().count();
+        let mut app = Clipper::new(None, true);
+        let clip = Clip { path: path.clone(), title: "Клатч".into(), secs: 20.0, bytes: whole.len() as u64, ..Clip::default() };
+        app.clips = vec![clip.clone()];
+        app.panel.page = Page::Clips;
+        let mut h = Harness::with(Setup::new().size(760.0, 720.0), Host(app));
+
+        // While another program has it open, nothing changes, and the dialog says why.
+        h.click(Role::Button, "Действия с клипом");
+        h.click(Role::MenuItem, "Обрезать…");
+        wait(&mut h, |a| a.library.trim.as_ref().is_some_and(|t| t.movie.is_some()));
+        assert!(!h.app.0.library.trim.as_ref().unwrap().changed());
+        h.key(Key::Right);
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        h.click(Role::Button, "Заменить");
+        wait(&mut h, |a| a.library.trim.as_ref().is_some_and(|t| t.error.is_some() && !t.working && !t.let_go));
+        assert!(h.app.0.library.trim.as_ref().unwrap().error.as_ref().unwrap().contains("файл открыт"));
+        assert_eq!((std::fs::read(&path).unwrap() == whole, files(), h.app.0.clips.len()), (true, 1, 1));
+        drop(held);
+
+        // The recycle bin of the user is left alone here.
+        let movie = Movie::open(&path).unwrap();
+        let done = replace(&movie, &clip, 2.0, 10.0, |p| p == old).unwrap();
+        assert_eq!((std::fs::read(&old).unwrap() == whole, Movie::open(&path).unwrap().secs, files()), (true, 8.0, 2));
+        h.app.0.library.trim.as_mut().unwrap().working = true;
+        h.app.0.on_trimmed(&path, Ok(done));
+        let app = &mut h.app.0;
+        let list = |app: &Clipper| app.clips.iter().map(|c| (c.path.clone(), c.title.clone(), c.secs)).collect::<Vec<_>>();
+        assert_eq!(list(app), [(old.clone(), "Клатч".into(), 20.0), (path.clone(), "Клатч".into(), 8.0)]);
+        assert!(app.library.trim.is_none() && app.panel.error.is_none());
+
+        // Where there is no bin, the whole one stays in sight.
+        let done = replace(&Movie::open(&path).unwrap(), &app.clips[1].clone(), 0.0, 4.0, |_| false).unwrap();
+        app.on_trimmed(&path, Ok(done));
+        assert!(app.panel.error.as_ref().is_some_and(|e| e.contains("(3).mp4")) && app.clips.len() == 3 && files() == 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn times_are_understood() {
         assert_eq!(["1:05", "65", " 0:07,5 ", "2.5"].map(seconds), [Some(65.0), Some(65.0), Some(7.5), Some(2.5)]);
         assert_eq!(["", ":", "1:", "a", "-3", "1:2:3", "1.5:00", "+1"].map(seconds), [None; 8]);
@@ -532,7 +639,7 @@ pub mod tests {
         let large = (!frames.is_empty()).then(|| (0..576 * 324).map(|i| (i / 576 * 200 / 324 + i % 576 / 12) as u8).collect());
         let reader = Reader::still((576, 324), large, frames);
         let loading = Arc::default();
-        Trim { path, loading, to: 48.0, from: 14.0, movie: Some(Arc::new(movie)), reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, end, grip: None, working: false, error: None }
+        Trim { path, loading, to: 48.0, from: 14.0, movie: Some(Arc::new(movie)), reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, end, grip: None, working: false, let_go: false, error: None }
     }
 
     /// Shows a real clip with the recorder's program and its libraries, which are looked for in

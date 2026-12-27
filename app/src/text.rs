@@ -366,6 +366,8 @@ texts! {
     open_clip: "Open the clip", "Открыть клип", "Abrir el clip", "Abrir o clipe", "Clip öffnen";
     trimming: "Trimming…", "Обрезаю…", "Recortando…", "Cortando…", "Kürze…";
     save_copy: "Save a copy", "Сохранить копию", "Guardar una copia", "Salvar uma cópia", "Kopie speichern";
+    replace_clip: "Replace", "Заменить", "Reemplazar", "Substituir", "Ersetzen";
+    replace_about: "The whole clip goes to the Recycle Bin", "Целый клип уйдёт в корзину", "El clip entero va a la papelera", "O clipe inteiro vai para a Lixeira", "Der ganze Clip kommt in den Papierkorb";
     start: "Start", "Начало", "Inicio", "Início", "Anfang";
     end: "End", "Конец", "Fin", "Fim", "Ende";
     no_frames: "The frames of this clip cannot be read. Open it to find the time you need", "Кадры этого клипа не читаются. Нужное время можно найти, открыв его", "No se pueden leer los fotogramas de este clip. Ábrelo para encontrar el momento", "Não dá para ler os quadros deste clipe. Abra-o para achar o momento", "Die Bilder dieses Clips sind nicht lesbar. Öffne ihn, um die Zeit zu finden";

@@ -89,6 +89,11 @@ impl Reader {
         Reader { shared, size, asked: None, thread: Some(thread) }
     }
 
+    /// One that is closed and decodes nothing.
+    pub fn closed() -> Reader {
+        Reader { shared: Arc::default(), size: (0, 0), asked: None, thread: None }
+    }
+
     /// Closes it and waits until the file is let go of, to rename or remove it.
     pub fn close(mut self) {
         let thread = self.thread.take();
