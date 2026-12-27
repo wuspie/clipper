@@ -124,6 +124,8 @@ enum Act {
     Open(PathBuf),
     Show(PathBuf),
     Copy(PathBuf),
+    /// Puts a small copy on the clipboard.
+    Shrink(PathBuf),
     Edit(PathBuf, bool),
     Trim(PathBuf),
     /// Adds a clip to those selected, or takes it out.
@@ -335,8 +337,9 @@ fn picked_items(ui: &mut Ui<'_>, clips: &[&Clip], known: &[String]) -> Option<Ac
     act.or_else(|| delete.then(|| Act::Delete(clips.iter().map(|c| c.path.clone()).collect())))
 }
 
-fn clip_items(ui: &mut Ui<'_>, c: &Clip, known: &[String]) -> Option<Act> {
-    let mut act = None;
+/// `busy` while a copy is being made, as they go one at a time.
+fn clip_items(ui: &mut Ui<'_>, c: &Clip, known: &[String], busy: bool) -> Option<Act> {
+    let (mut act, mut shrink) = (None, false);
     let mut item = |ui: &mut Ui<'_>, text: &str, icon: IconName, what: fn(PathBuf) -> Act| {
         if ui.menu_item(text).icon(icon).clicked() {
             act = Some(what(c.path.clone()));
@@ -345,6 +348,9 @@ fn clip_items(ui: &mut Ui<'_>, c: &Clip, known: &[String]) -> Option<Act> {
     item(ui, t::open(), IconName::Play, Act::Open);
     item(ui, t::show_in_folder(), IconName::Folder, Act::Show);
     item(ui, t::copy_file(), IconName::Copy, Act::Copy);
+    if ui.menu_item(t::for_discord()).icon(IconName::Archive).disabled(busy).clicked() {
+        shrink = true;
+    }
     item(ui, t::pick(), IconName::Check, Act::Pick);
     ui.menu_separator();
     item(ui, t::rename(), IconName::Edit, |p| Act::Edit(p, false));
@@ -353,6 +359,9 @@ fn clip_items(ui: &mut Ui<'_>, c: &Clip, known: &[String]) -> Option<Act> {
     ui.menu_separator();
     if ui.menu_item(t::to_bin()).icon(IconName::Trash).danger().clicked() {
         act = Some(Act::Delete(vec![c.path.clone()]));
+    }
+    if shrink {
+        act = Some(Act::Shrink(c.path.clone()));
     }
     toggled.or(act)
 }
@@ -544,6 +553,11 @@ impl Clipper {
             Act::Copy(path) => {
                 if !system::copy_file(&path) {
                     self.panel.error = Some(t::clipboard_taken().into());
+                }
+            }
+            Act::Shrink(path) => {
+                if let Some(c) = self.clips.iter().find(|c| c.path == path).cloned() {
+                    self.start_shrink(ui.waker(), &Clip { title: if c.title.is_empty() { game(&c).to_owned() } else { c.title.clone() }, ..c });
                 }
             }
             Act::Edit(path, tag) => {
@@ -816,6 +830,7 @@ impl Clipper {
         // What cannot be seen is not to be changed along with the rest.
         self.library.picked.retain(|p| shown.iter().any(|c| c.path == *p));
         let picked: Vec<&Clip> = shown.iter().copied().filter(|c| self.library.picked.contains(&c.path)).collect();
+        let shrinking = self.shrink.is_some();
         let mut act = None;
         if shown.is_empty() {
             let hint = t::press_hotkey(&self.config.lock().unwrap().hotkey);
@@ -842,7 +857,7 @@ impl Clipper {
                     }
                     let large = open.as_ref().and_then(|o| o.large.as_ref());
                     let together = if picked.iter().any(|p| p.path == c.path) { &picked[..] } else { &[] };
-                    let chosen = clip_row(ui, c, large.or(face.as_ref()), turn, &known, together);
+                    let chosen = clip_row(ui, c, large.or(face.as_ref()), turn, &known, together, shrinking);
                     if let Some(open) = open {
                         open.turn = turn;
                         details(ui, c, open);
@@ -865,6 +880,16 @@ impl Clipper {
                 }
                 unpick = ui.button(t::unpick()).icon(IconName::Close).icon_only().ghost().tooltip(t::unpick()).clicked();
             });
+        }
+        let mut give_up = false;
+        if let Some(s) = &self.shrink {
+            ui.row().w_fill().p(8).pl(14).gap(8).items_center().bg(SURFACE).border(1, LINE).rounded(14).children(|ui| {
+                ui.text(t::shrinking(&s.title, s.percent)).text_color(SOFT).tabular_nums(true).w_fill().truncate();
+                give_up = ui.button(t::cancel()).ghost().clicked();
+            });
+        }
+        if give_up {
+            self.shrink = None;
         }
         let (ctrl, shift) = self.held();
         match act {
@@ -1021,9 +1046,9 @@ fn details(ui: &mut Ui<'_>, c: &Clip, open: &mut Open) {
 }
 
 /// `picked` are the clips selected, if this is one of them.
-fn clip_row(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, turn: f32, known: &[String], picked: &[&Clip]) -> Option<Act> {
+fn clip_row(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, turn: f32, known: &[String], picked: &[&Clip], busy: bool) -> Option<Act> {
     let mut act = None;
-    let items = |ui: &mut Ui<'_>| if picked.is_empty() { clip_items(ui, c, known) } else { picked_items(ui, picked, known) };
+    let items = |ui: &mut Ui<'_>| if picked.is_empty() { clip_items(ui, c, known, busy) } else { picked_items(ui, picked, known) };
     let (back, over) = if picked.is_empty() { (SURFACE.alpha(0.0), SURFACE) } else { (RAISED, RAISED) };
     let (_, row) = ui.row().w_fill().h(ROW).px(8).gap(12).items_center().rounded(12).bg(back).hover(|s| s.bg(over)).children_with_response(|ui| {
         // The picture is drawn over the row, and leaves its place to the title.
@@ -1082,6 +1107,17 @@ mod tests {
         app.clips = vec![clip(Path::new("0.mp4"), "Клатч", &[], &["Minecraft"], 30.0)];
         app.panel.page = Page::Clips;
         let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
+        // One copy at a time, and it can be given up.
+        h.app.0.shrink = Some(crate::shrink::Shrink::example(1, "Клатч", 43));
+        h.frame();
+        assert!(h.find(Role::Label, "Сжимаю «Клатч» для Discord: 43%").is_some());
+        h.click(Role::Button, "Действия с клипом");
+        assert!(h.find(Role::MenuItem, "Сжать для Discord").is_some());
+        h.key(Key::Escape);
+        h.settle();
+        h.click(Role::Button, "Отмена");
+        assert!(h.app.0.shrink.is_none());
+        h.settle();
         h.click(Role::Button, "Действия с клипом");
         h.click(Role::MenuItem, "Переименовать…");
         h.key(cpui::Key::End);

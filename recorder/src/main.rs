@@ -3,6 +3,7 @@
 mod buffer;
 mod ffi;
 mod frames;
+mod shrink;
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -835,6 +836,9 @@ fn main() {
     let mut args = std::env::args().skip(1).peekable();
     if args.next_if_eq("--frames").is_some() {
         return frames::serve(&args.next().unwrap_or_default());
+    }
+    if args.next_if_eq("--shrink").is_some() {
+        return shrink::run(&args.next().unwrap_or_default());
     }
     let cfg = args.next().and_then(|a| serde_json::from_str::<Config>(&a).ok());
     let Some(cfg) = cfg else {

@@ -16,13 +16,15 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   Only this archive is given to others, as `dist/Clipper` holds the user's data.
 - Behaviour that can be tested without a screen or a recorder gets a test in the `tests` module of its file; the save
   window is driven through `cpui_test::Harness` (`app/src/popup.rs`).
-- Six tests are ignored by default and run by name with `-- --ignored`:
+- Seven tests are ignored by default and run by name with `-- --ignored`:
   - `pictures` draws every screen as raw BGRA into the folder in `OUT`; use it to look at a change of the interface.
     `TAG` is the language, such as `de`.
   - `real_clip` checks the clip in `CLIP`: one video track and four of sound.
   - `real_cut` cuts the middle third of the clip in `CLIP` into the new file `OUT`.
   - `real_frames` decodes pictures of the clip in `CLIP` and draws the trim dialog with them into the folder `OUT`. It
     needs `clipper-rec.exe` and the DLLs of OBS in `target/debug/deps/engine/bin/64bit`.
+  - `real_shrink` makes the copy for Discord of the clip in `CLIP`, of at most `MB` megabytes. It needs the same as
+    `real_frames`.
   - `tray_right_click` puts an icon in the tray for a moment and checks that its right click still reaches Clipper.
   - `files_are_recycled` puts a file into the recycle bin and takes it back out.
 - What a user can notice (a key, a setting, what the save window understands) is updated in `README.md` in the same
@@ -73,6 +75,9 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   answers each line of JSON (`at`, `w`, `h`) with the size and the brightness in binary: `recorder/src/frames.rs` writes
   what `Source` in `app/src/frames.rs` reads. The file of a clip that is unfolded is open only while its picture is
   asked for, as an open file cannot be renamed or removed.
+- **Copies for Discord.** `clipper-rec.exe --shrink <JSON>` is another process of its own: `Job` in
+  `recorder/src/shrink.rs` reads what `Shrink::start` in `app/src/shrink.rs` writes, and `Line` there reads what it
+  tells. It gives up when its stdin closes. FFmpeg writes much to stderr, so it must not be a pipe that nobody reads.
 - **Sound tracks.** The order is mix, game, microphone, Discord, in `TRACKS`, `PEAKS` and the mixer bits of the recorder
   and in the app's `sound`.
 - **Version.** It is one whole number, and each release adds one: v1, v2, v3. It is the first number of `version` in the
@@ -89,7 +94,7 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
 - **The key of updates.** The private key is outside of the project, in `%USERPROFILE%\.clipper\update.key`. Never read,
   print, copy or commit it, and never make a new one once a release is out.
 - **OBS version.** 33.0.3 is fixed in `build.ps1` (with its checksum and the names of its DLLs), in the struct layouts of
-  `recorder/src/ffi.rs`, in those of FFmpeg and its DLL names in `recorder/src/frames.rs`, in the muxer's
+  `recorder/src/ffi.rs`, in those of FFmpeg and its DLL names in `recorder/src/frames.rs` and `recorder/src/shrink.rs`, in the muxer's
   arguments and packet header in `recorder/src/buffer.rs`, and in the release workflow. An update checks all of them against the
   OBS sources. The OBS modules are listed in both `build.ps1` and `start` in `recorder/src/main.rs`.
 - **CPUI.** `cpui`, `cpui-desktop` and `cpui-test` are pinned to one exact version and change together. `take_over` in
@@ -113,6 +118,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `app/src/trim.rs`: the dialog that trims a saved clip into a new one.
 - `app/src/mp4.rs`: cutting an MP4 file at keyframes without encoding it again.
 - `app/src/frames.rs`: pictures out of a saved clip, asked of a process of `clipper-rec.exe`.
+- `app/src/shrink.rs`: the small copy of a clip for Discord, asked of a process of `clipper-rec.exe`.
 - `app/src/film.rs`: the strip of small pictures and the thumbnails of clips.
 - `app/src/lang.rs`: the current language.
 - `app/src/text.rs`: every text of the app in every language.
@@ -128,6 +134,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `recorder/src/main.rs`: libobs set up, scene and capture choice, encoders, marks, status, the command loop.
 - `recorder/src/buffer.rs`: the ring of encoded packets, cutting a clip, writing it through `obs-ffmpeg-mux.exe`.
 - `recorder/src/frames.rs`: `--frames`, decoding pictures of a saved clip with the FFmpeg of OBS.
+- `recorder/src/shrink.rs`: `--shrink`, encoding a small copy of a clip with the FFmpeg of OBS.
 - `recorder/src/ffi.rs`: the part of libobs the recorder uses, declared by hand.
 - `build.rs`: the icon, the version and the name in the files of both programs; both crates build with it.
 - `.github/workflows/release.yml`: the release on GitHub.

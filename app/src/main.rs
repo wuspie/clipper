@@ -20,6 +20,7 @@ mod panel;
 mod popup;
 mod recorder;
 mod roll;
+mod shrink;
 mod system;
 mod text;
 mod trim;
@@ -53,6 +54,8 @@ enum Message {
     Seen(Seen),
     /// How trimming the clip at this path went, and the new clip.
     Trimmed(PathBuf, Result<Clip, String>),
+    /// How the copy for Discord of this number goes.
+    Shrunk(u64, shrink::Report),
     Update(update::State),
 }
 
@@ -121,7 +124,9 @@ pub struct Clipper {
     toast: Option<Toast>,
     pending: HashMap<u64, Pending>,
     quick: HashMap<u64, Quick>,
-    /// When the last of them was asked for.
+    /// The copy for Discord being made.
+    shrink: Option<shrink::Shrink>,
+    /// When the last quick clip was asked for.
     quick_at: Option<Instant>,
     next_id: u64,
     test: Option<Result<String, String>>,
@@ -185,6 +190,7 @@ impl Clipper {
             toast: None,
             pending: HashMap::new(),
             quick: HashMap::new(),
+            shrink: None,
             quick_at: None,
             next_id: 1,
             test: None,
@@ -330,7 +336,7 @@ impl Clipper {
     }
 
     fn busy(&self) -> bool {
-        self.popup.is_some() || !self.pending.is_empty() || !self.quick.is_empty() || self.library.trim.as_ref().is_some_and(trim::Trim::working)
+        self.popup.is_some() || !self.pending.is_empty() || !self.quick.is_empty() || self.shrink.is_some() || self.library.trim.as_ref().is_some_and(trim::Trim::working)
     }
 
     /// Tags of the clips so far, the most used first and, of those, the latest. The one of clips
@@ -719,6 +725,7 @@ impl App for Clipper {
                 Message::Recorder(e) => self.on_event(e),
                 Message::Seen(s) => self.on_seen(s),
                 Message::Trimmed(from, result) => self.on_trimmed(&from, result),
+                Message::Shrunk(id, report) => self.on_shrunk(id, report),
                 Message::Update(state) => self.update = state,
             }
         }

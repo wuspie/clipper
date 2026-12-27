@@ -183,6 +183,10 @@ texts! {
     no_encoder: "no encoder started", "ни один кодировщик не запустился", "no arrancó ningún codificador", "nenhum codificador iniciou", "kein Encoder ist gestartet";
     encoder_stopped: "the encoder stopped", "кодировщик остановился", "el codificador se detuvo", "o codificador parou", "der Encoder wurde angehalten";
     writing_broke: "writing was interrupted", "запись прервана", "la escritura se interrumpió", "a escrita foi interrompida", "das Schreiben wurde unterbrochen";
+    too_long: "the clip is too long for this size", "клип слишком длинный для такого размера, обрежьте его", "el clip es demasiado largo para este tamaño, recórtalo", "o clipe é longo demais para este tamanho, corte-o", "der Clip ist zu lang für diese Größe, kürze ihn";
+    clip_unread: "the clip cannot be read", "клип не читается", "no se puede leer el clip", "não foi possível ler o clipe", "der Clip ist nicht lesbar";
+    copy_unwritten: "the copy cannot be written", "копия не записывается", "no se puede escribir la copia", "não foi possível gravar a cópia", "die Kopie lässt sich nicht schreiben";
+    no_h264: "H.264 cannot be encoded", "не удаётся кодировать H.264", "no se puede codificar en H.264", "não foi possível codificar em H.264", "H.264 lässt sich nicht kodieren";
     muxer_failed: "the muxer ended with an error", "muxer завершился с ошибкой", "el muxer terminó con un error", "o muxer terminou com erro", "der Muxer endete mit einem Fehler";
 }
 
@@ -202,6 +206,10 @@ pub fn told(error: &str) -> String {
         "the encoder stopped" => encoder_stopped(),
         "writing was interrupted" => writing_broke(),
         "the muxer ended with an error" => muxer_failed(),
+        "the clip is too long for this size" => too_long(),
+        "the clip cannot be read" => clip_unread(),
+        "the copy cannot be written" => copy_unwritten(),
+        "H.264 cannot be encoded" => no_h264(),
         _ => return error.to_owned(),
     };
     detail.map_or_else(|| what.to_owned(), |d| format!("{what}: {d}"))
@@ -216,6 +224,8 @@ texts! {
     hotkey_about: "Click it to change it", "Нажмите на неё, чтобы сменить", "Haz clic para cambiarlo", "Clique para mudar", "Zum Ändern anklicken";
     film: "Frames on the bar", "Кадры на полосе", "Fotogramas en la barra", "Quadros na barra", "Bilder auf der Leiste";
     film_about: "And trimming with the mouse. A plain bar without them", "И обрезка мышью. Без них обычная полоса", "Y recorte con el ratón. Sin ellos, una barra simple", "E corte com o mouse. Sem eles, uma barra simples", "Und Kürzen mit der Maus. Ohne sie eine einfache Leiste";
+    discord_size: "Size for Discord", "Размер для Discord", "Tamaño para Discord", "Tamanho para o Discord", "Größe für Discord";
+    discord_size_about: "Without Nitro 20 MB can be sent", "Без Nitro можно отправить 20 МБ", "Sin Nitro se pueden enviar 20 MB", "Sem o Nitro dá para enviar 20 MB", "Ohne Nitro gehen 20 MB";
     folder_about: "Each game gets a folder in it", "Внутри будет папка на каждую игру", "Dentro habrá una carpeta por juego", "Dentro haverá uma pasta por jogo", "Darin bekommt jedes Spiel einen Ordner";
     choose: "Choose", "Выбрать", "Elegir", "Escolher", "Auswählen";
     buffer_length: "Buffer length", "Длина буфера", "Duración del búfer", "Duração do buffer", "Länge des Puffers";
@@ -280,6 +290,10 @@ texts! {
     bin_about: "Clips you delete wait here until the Recycle Bin of Windows is emptied", "Удалённые клипы лежат здесь, пока не очищена корзина Windows", "Los clips borrados esperan aquí hasta que se vacíe la papelera de Windows", "Os clipes apagados ficam aqui até a Lixeira do Windows ser esvaziada", "Gelöschte Clips bleiben hier, bis der Papierkorb von Windows geleert wird";
     deleted_at(when): "deleted {when}", "удалён {when}", "borrado {when}", "apagado {when}", "gelöscht {when}";
     not_restored(e): "The clip is not restored: {e}", "Клип не восстановлен: {e}", "El clip no se restauró: {e}", "O clipe não foi restaurado: {e}", "Der Clip wurde nicht wiederhergestellt: {e}";
+    for_discord: "Compress for Discord", "Сжать для Discord", "Comprimir para Discord", "Comprimir para o Discord", "Für Discord verkleinern";
+    shrinking(name, percent): "Compressing “{name}” for Discord: {percent}%", "Сжимаю «{name}» для Discord: {percent}%", "Comprimiendo «{name}» para Discord: {percent} %", "Comprimindo “{name}” para o Discord: {percent}%", "„{name}“ wird für Discord verkleinert: {percent} %";
+    shrunk(mb, height): "Copied, paste it in Discord · {mb:.1} MB · {height}p", "Скопировано, вставьте в Discord · {mb:.1} МБ · {height}p", "Copiado, pégalo en Discord · {mb:.1} MB · {height}p", "Copiado, cole no Discord · {mb:.1} MB · {height}p", "Kopiert, in Discord einfügen · {mb:.1} MB · {height}p";
+    not_shrunk(e): "Not compressed: {e}", "Не сжато: {e}", "No se comprimió: {e}", "Não foi comprimido: {e}", "Nicht verkleinert: {e}";
     pick: "Select", "Выделить", "Seleccionar", "Selecionar", "Auswählen";
     picked: "Selected", "Выделен", "Seleccionado", "Selecionado", "Ausgewählt";
     picked_clips(clips, size): "Selected: {clips} · {size}", "Выделено: {clips} · {size}", "Seleccionado: {clips} · {size}", "Selecionado: {clips} · {size}", "Ausgewählt: {clips} · {size}";
@@ -382,9 +396,9 @@ mod tests {
     /// only this keeps the two together.
     #[test]
     fn errors_of_the_recorder_are_known() {
-        let sources = concat!(include_str!("../../recorder/src/main.rs"), include_str!("../../recorder/src/buffer.rs"));
+        let sources = concat!(include_str!("../../recorder/src/main.rs"), include_str!("../../recorder/src/buffer.rs"), include_str!("../../recorder/src/shrink.rs"));
         lang::choose("en");
-        let all = [mark_gone, buffer_empty, no_header, wrong_place, no_libobs, no_video, no_audio, no_screen, no_encoder, encoder_stopped, writing_broke, muxer_failed];
+        let all = [mark_gone, buffer_empty, no_header, wrong_place, no_libobs, no_video, no_audio, no_screen, no_encoder, encoder_stopped, writing_broke, muxer_failed, too_long, clip_unread, copy_unwritten, no_h264];
         let english = all.map(|f| f());
         for e in english {
             assert!(sources.contains(e), "{e}");

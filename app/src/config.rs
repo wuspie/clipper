@@ -27,6 +27,8 @@ pub struct Config {
     /// Saves the whole buffer at once, without the window; empty for none.
     pub quick_hotkey: String,
     pub folder: PathBuf,
+    /// The most a copy for Discord may take, in millions of bytes.
+    pub discord_mb: u32,
     /// Pictures along the buffer in the save window, and its start to drag; else a plain bar.
     pub film: bool,
     pub buffer_secs: u32,
@@ -53,6 +55,7 @@ impl Default for Config {
             hotkey: "alt-f8".into(),
             quick_hotkey: "ctrl-f8".into(),
             folder: home.join("Videos").join("Clipper"),
+            discord_mb: 20,
             film: true,
             buffer_secs: 300,
             quality: 1,

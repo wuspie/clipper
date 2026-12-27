@@ -21,95 +21,108 @@ struct Ask {
 // The start of the structs of FFmpeg 8 (avformat 62, avcodec 62, avutil 60), as far as they are
 // used: check them again when the bundled OBS version brings another.
 #[repr(C)]
-struct AVFormatContext {
-    _before: [*mut c_void; 5],
+pub struct AVFormatContext {
+    _before: [*mut c_void; 4],
+    pub pb: *mut c_void,
     _flags: c_int,
-    nb_streams: u32,
-    streams: *mut *mut AVStream,
+    pub nb_streams: u32,
+    pub streams: *mut *mut AVStream,
 }
 
 #[repr(C)]
-struct AVStream {
+pub struct AVStream {
     _class: *const c_void,
     _index: c_int,
     _id: c_int,
-    codecpar: *mut c_void,
+    pub codecpar: *mut c_void,
     _priv: *mut c_void,
-    time_base: [c_int; 2],
+    pub time_base: [c_int; 2],
 }
 
 #[repr(C)]
-struct AVPacket {
+pub struct AVPacket {
     _buf: *mut c_void,
     _pts: i64,
-    _dts: i64,
+    pub dts: i64,
     _data: *mut u8,
     _size: c_int,
-    stream_index: c_int,
+    pub stream_index: c_int,
 }
 
 #[repr(C)]
-struct AVFrame {
+pub struct AVFrame {
     data: [*mut u8; 8],
     linesize: [c_int; 8],
     _extended: *mut c_void,
-    width: c_int,
-    height: c_int,
+    pub width: c_int,
+    pub height: c_int,
     _samples: c_int,
-    format: c_int,
+    pub format: c_int,
     _picture: c_int,
     _aspect: [c_int; 2],
-    pts: i64,
+    pub pts: i64,
 }
 
 #[link(name = "avformat-62", kind = "raw-dylib")]
 unsafe extern "C" {
-    fn avformat_open_input(ctx: *mut *mut AVFormatContext, url: *const c_char, format: *const c_void, options: *mut *mut c_void) -> c_int;
-    fn avformat_find_stream_info(ctx: *mut AVFormatContext, options: *mut *mut c_void) -> c_int;
+    pub fn avformat_open_input(ctx: *mut *mut AVFormatContext, url: *const c_char, format: *const c_void, options: *mut *mut c_void) -> c_int;
+    pub fn avformat_find_stream_info(ctx: *mut AVFormatContext, options: *mut *mut c_void) -> c_int;
     fn av_find_best_stream(ctx: *mut AVFormatContext, kind: c_int, wanted: c_int, related: c_int, decoder: *mut *const c_void, flags: c_int) -> c_int;
-    fn av_read_frame(ctx: *mut AVFormatContext, packet: *mut AVPacket) -> c_int;
+    pub fn av_read_frame(ctx: *mut AVFormatContext, packet: *mut AVPacket) -> c_int;
     fn av_seek_frame(ctx: *mut AVFormatContext, stream: c_int, at: i64, flags: c_int) -> c_int;
 }
 
 #[link(name = "avcodec-62", kind = "raw-dylib")]
 unsafe extern "C" {
     fn avcodec_find_decoder_by_name(name: *const c_char) -> *const c_void;
-    fn avcodec_alloc_context3(codec: *const c_void) -> *mut c_void;
+    pub fn avcodec_alloc_context3(codec: *const c_void) -> *mut c_void;
     fn avcodec_parameters_to_context(ctx: *mut c_void, parameters: *const c_void) -> c_int;
-    fn avcodec_open2(ctx: *mut c_void, codec: *const c_void, options: *mut *mut c_void) -> c_int;
+    pub fn avcodec_open2(ctx: *mut c_void, codec: *const c_void, options: *mut *mut c_void) -> c_int;
     fn avcodec_send_packet(ctx: *mut c_void, packet: *const AVPacket) -> c_int;
     fn avcodec_receive_frame(ctx: *mut c_void, frame: *mut AVFrame) -> c_int;
     fn avcodec_flush_buffers(ctx: *mut c_void);
-    fn av_packet_alloc() -> *mut AVPacket;
-    fn av_packet_unref(packet: *mut AVPacket);
+    pub fn av_packet_alloc() -> *mut AVPacket;
+    pub fn av_packet_unref(packet: *mut AVPacket);
 }
 
 #[link(name = "avutil-60", kind = "raw-dylib")]
 unsafe extern "C" {
-    fn av_frame_alloc() -> *mut AVFrame;
+    pub fn av_frame_alloc() -> *mut AVFrame;
+    pub fn av_opt_set(object: *mut c_void, name: *const c_char, value: *const c_char, flags: c_int) -> c_int;
     fn av_opt_set_int(object: *mut c_void, name: *const c_char, value: i64, flags: c_int) -> c_int;
     fn av_get_pix_fmt_name(format: c_int) -> *const c_char;
 }
 
+/// Looks for an option in the codec's own too.
+pub const CHILDREN: c_int = 1;
 const VIDEO: c_int = 0;
 const BACKWARD: c_int = 1;
 const AGAIN: c_int = -11;
 const NO_TIME: i64 = i64::MIN;
 
-struct Clip {
-    file: *mut AVFormatContext,
+pub struct Clip {
+    pub file: *mut AVFormatContext,
     decoder: *mut c_void,
-    stream: c_int,
+    pub stream: c_int,
     /// Seconds in a unit of its time.
     unit: f64,
     packet: *mut AVPacket,
     /// A frame, when it is shown, and the one after it, which tells for how long.
     shown: (*mut AVFrame, Option<f64>),
-    next: (*mut AVFrame, Option<f64>),
+    pub next: (*mut AVFrame, Option<f64>),
 }
 
 impl Clip {
-    fn open(path: &str) -> Option<Clip> {
+    pub fn open(path: &str) -> Option<Clip> {
+        Clip::open_with(path, None)
+    }
+
+    /// Decodes on a card of NVIDIA, which gives frames of this size. `None` where it cannot.
+    pub fn open_on_card(path: &str, size: (i32, i32)) -> Option<Clip> {
+        Clip::open_with(path, Some(size))
+    }
+
+    fn open_with(path: &str, card: Option<(i32, i32)>) -> Option<Clip> {
         let path = CString::new(path).ok()?;
         // Nothing is freed on the way out: the program ends if this fails, and when it is done.
         unsafe {
@@ -122,14 +135,24 @@ impl Clip {
             if stream < 0 || stream as u32 >= (*file).nb_streams {
                 return None;
             }
+            if card.is_some() {
+                let all = [(c"h264", c"h264_cuvid"), (c"hevc", c"hevc_cuvid"), (c"av1", c"av1_cuvid"), (c"libaom-av1", c"av1_cuvid")];
+                let name = all.iter().find(|n| codec == avcodec_find_decoder_by_name(n.0.as_ptr()))?.1;
+                codec = avcodec_find_decoder_by_name(name.as_ptr());
             // FFmpeg's own decoder of AV1 only works through a video card.
-            if codec == avcodec_find_decoder_by_name(c"av1".as_ptr()) {
+            } else if codec == avcodec_find_decoder_by_name(c"av1".as_ptr()) {
                 codec = avcodec_find_decoder_by_name(c"libaom-av1".as_ptr());
             }
             let info = *(*file).streams.add(stream as usize);
             let decoder = avcodec_alloc_context3(codec);
             if decoder.is_null() || avcodec_parameters_to_context(decoder, (*info).codecpar) < 0 {
                 return None;
+            }
+            if let Some((w, h)) = card {
+                let size = CString::new(format!("{w}x{h}")).ok()?;
+                if av_opt_set(decoder, c"resize".as_ptr(), size.as_ptr(), CHILDREN) < 0 {
+                    return None;
+                }
             }
             // A game may be running.
             let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 6);
@@ -144,7 +167,7 @@ impl Clip {
     }
 
     /// Decodes one more frame into `next`.
-    fn advance(&mut self) {
+    pub fn advance(&mut self) {
         self.next.1 = None;
         unsafe {
             loop {

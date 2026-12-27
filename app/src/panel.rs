@@ -308,6 +308,10 @@ impl Clipper {
                             ui.switch(&mut p.draft.film, "").aria_label(t::film());
                         });
                     });
+                    setting(ui, false, t::discord_size(), t::discord_size_about(), |ui| {
+                        let sizes = [20, 50, 100, 500].map(|n| (n, t::mb(n)));
+                        choice(ui, t::discord_size(), &mut p.draft.discord_mb, &sizes.each_ref().map(|(n, name)| (*n, name.as_str())));
+                    });
                     setting(ui, false, t::folder(), t::folder_about(), |ui| {
                         field(ui, &mut p.folder, &mut p.folder_selection, t::clip_folder(), None, false);
                         if ui.button(t::choose()).icon(IconName::FolderOpen).icon_only().tooltip(t::choose()).clicked() {
@@ -736,6 +740,7 @@ mod tests {
             draw(name, menu.options().size, &mut Screen::Menu(menu.example()));
         }
         draw("toast", popup::TOAST, &mut Screen::Toast(t::saved("3:01", 84.2), false));
+        draw("toast-shrunk", popup::TOAST, &mut Screen::Toast(t::shrunk(18.7, 720), false));
         draw("toast-bad", popup::TOAST, &mut Screen::Toast(t::not_saved(t::not_running()), true));
         draw("toast-gone", popup::TOAST, &mut Screen::Toast(t::not_saved(t::mark_gone()), true));
         draw("toast-list", popup::TOAST, &mut Screen::Toast(t::not_listed(std::io::Error::from_raw_os_error(5)), true));
@@ -775,6 +780,11 @@ mod tests {
                 draw("picked", (760.0, 720.0), &mut screen);
                 if let Screen::Panel(app) = &mut screen {
                     app.rest();
+                    app.shrink = Some(crate::shrink::Shrink::example(1, "Клатч 1в4", 43));
+                }
+                draw("shrink", (760.0, 720.0), &mut screen);
+                if let Screen::Panel(app) = &mut screen {
+                    app.shrink = None;
                 }
                 if let Screen::Panel(app) = &mut screen {
                     app.library.in_bin = true;
