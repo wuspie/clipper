@@ -273,6 +273,12 @@ texts! {
     copy_file: "Copy file", "Копировать файл", "Copiar archivo", "Copiar arquivo", "Datei kopieren";
     rename: "Rename…", "Переименовать…", "Renombrar…", "Renomear…", "Umbenennen…";
     trim: "Trim…", "Обрезать…", "Recortar…", "Cortar…", "Kürzen…";
+    pick: "Select", "Выделить", "Seleccionar", "Selecionar", "Auswählen";
+    picked: "Selected", "Выделен", "Seleccionado", "Selecionado", "Ausgewählt";
+    picked_clips(clips, size): "Selected: {clips} · {size}", "Выделено: {clips} · {size}", "Seleccionado: {clips} · {size}", "Selecionado: {clips} · {size}", "Ausgewählt: {clips} · {size}";
+    unpick: "Clear the selection", "Снять выделение", "Quitar la selección", "Limpar a seleção", "Auswahl aufheben";
+    add_tags: "Add tags", "Добавить теги", "Añadir etiquetas", "Adicionar tags", "Tags hinzufügen";
+    tags_apart: "Several are written with spaces", "Несколько пишутся через пробел", "Si son varias, sepáralas con espacios", "Várias são separadas por espaços", "Mehrere trennt man mit Leerzeichen";
     new_tag: "New tag…", "Новый тег…", "Nueva etiqueta…", "Nova tag…", "Neuer Tag…";
     show_clips: "Show clips", "Показать клипы", "Mostrar clips", "Mostrar clipes", "Clips anzeigen";
     drop_everywhere: "Remove from all clips", "Убрать из всех клипов", "Quitar de todos los clips", "Remover de todos os clipes", "Aus allen Clips entfernen";

@@ -73,6 +73,12 @@ pub fn base() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
 }
 
+/// The file of the clip list. Tests run side by side, each with a list of its own.
+fn clip_list() -> PathBuf {
+    let name = if cfg!(test) { format!("clips-{:?}.jsonl", std::thread::current().id()) } else { "clips.jsonl".into() };
+    base().join(name)
+}
+
 impl Config {
     pub fn load() -> Config {
         let path = base().join("clipper.json");
@@ -134,12 +140,12 @@ pub struct Clip {
 }
 
 pub fn load_clips() -> Vec<Clip> {
-    let text = fs::read_to_string(base().join("clips.jsonl")).unwrap_or_default();
+    let text = fs::read_to_string(clip_list()).unwrap_or_default();
     text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 pub fn add_clip(clip: &Clip) -> std::io::Result<()> {
-    let mut file = fs::OpenOptions::new().create(true).append(true).open(base().join("clips.jsonl"))?;
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(clip_list())?;
     writeln!(file, "{}", serde_json::to_string(clip)?)
 }
 
@@ -150,7 +156,8 @@ pub fn save_clips(clips: &[Clip]) -> std::io::Result<()> {
         text += &serde_json::to_string(c)?;
         text.push('\n');
     }
-    let (file, new) = (base().join("clips.jsonl"), base().join("clips.jsonl.new"));
+    let file = clip_list();
+    let new = file.with_extension("jsonl.new");
     fs::write(&new, text)?;
     fs::rename(new, file)
 }

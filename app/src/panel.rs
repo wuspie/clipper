@@ -769,6 +769,13 @@ mod tests {
                 app.panel.draft.quality = 2;
             }
             if page == Page::Clips {
+                if let Screen::Panel(app) = &mut screen {
+                    app.library.pick_example();
+                }
+                draw("picked", (760.0, 720.0), &mut screen);
+                if let Screen::Panel(app) = &mut screen {
+                    app.rest();
+                }
                 // Its menu, the tags in that, and the dialog.
                 let mut target = cpui::Offscreen::with_fonts(760.0, 720.0, 1.5, &look::fonts()).unwrap();
                 let mut ctx = cpui::Context::new(look::theme());

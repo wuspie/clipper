@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cpui::{Align, Bitmap, IconName, Motion, Rect, Response, Sizing, Style, Ui};
+use cpui::{Align, Bitmap, IconName, Key, Motion, Rect, Response, Sizing, Style, Ui};
 
 use crate::Clipper;
 use crate::config::{self, Clip};
@@ -48,6 +48,14 @@ pub struct Library {
     tag: Option<(String, Typing)>,
     /// The tag to take off all clips, once that is confirmed.
     drop: Option<String>,
+    /// Clips to do something with at once, and the one a range starts from.
+    picked: HashSet<PathBuf>,
+    anchor: Option<PathBuf>,
+    /// Tags being typed for them.
+    adding: Option<Typing>,
+    /// Ctrl and Shift, which a test cannot hold.
+    #[cfg(test)]
+    held: (bool, bool),
     /// The clip that is unfolded, and those that are still folding.
     open: Vec<Open>,
     /// The clip being trimmed.
@@ -114,8 +122,13 @@ enum Act {
     Copy(PathBuf),
     Edit(PathBuf, bool),
     Trim(PathBuf),
-    Toggle(PathBuf, String),
-    Delete(PathBuf),
+    /// Adds a clip to those selected, or takes it out.
+    Pick(PathBuf),
+    /// Takes a tag off if all of them have it, and gives it to all otherwise.
+    Toggle(Vec<PathBuf>, String),
+    /// Asks for tags to give to those selected.
+    AddTags,
+    Delete(Vec<PathBuf>),
     Find(String),
     RenameTag(String),
     DropTag(String),
@@ -209,6 +222,14 @@ fn add_tag(c: &mut Clip, tag: &str) {
     }
 }
 
+fn toggle_tag(clips: &mut [Clip], paths: &[PathBuf], tag: &str) {
+    let mut chosen: Vec<&mut Clip> = clips.iter_mut().filter(|c| paths.contains(&c.path)).collect();
+    let everywhere = chosen.iter().all(|c| c.tags.iter().any(|t| t == tag));
+    for c in &mut chosen {
+        if everywhere { c.tags.retain(|t| t != tag) } else { add_tag(c, tag) }
+    }
+}
+
 /// Puts `to` in the place of the tag `from`, or nothing.
 fn replace_tag(clips: &mut [Clip], from: &str, to: Option<&str>) {
     for c in clips.iter_mut().filter(|c| c.tags.iter().any(|t| t == from)) {
@@ -278,6 +299,38 @@ fn when(time: &str) -> String {
     }
 }
 
+/// The tags in a menu of `clips`, checked where all of them have one.
+fn tag_choices(ui: &mut Ui<'_>, clips: &[&Clip], known: &[String], new: Act) -> Option<Act> {
+    let mut act = None;
+    // Their own first, so that they can always be taken off.
+    let mut tags: Vec<&String> = Vec::new();
+    for tag in clips.iter().flat_map(|c| &c.tags).chain(known) {
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    for tag in tags.iter().take(12) {
+        if ui.menu_item(format_args!("#{tag}")).checked(clips.iter().all(|c| c.tags.contains(tag))).clicked() {
+            act = Some(Act::Toggle(clips.iter().map(|c| c.path.clone()).collect(), tag.to_string()));
+        }
+    }
+    if !tags.is_empty() {
+        ui.menu_separator();
+    }
+    if ui.menu_item(t::new_tag()).icon(IconName::Plus).clicked() {
+        act = Some(new);
+    }
+    act
+}
+
+/// The menu of clips that are selected together.
+fn picked_items(ui: &mut Ui<'_>, clips: &[&Clip], known: &[String]) -> Option<Act> {
+    let act = ui.submenu(t::tags()).icon(IconName::Tag).children(|ui| tag_choices(ui, clips, known, Act::AddTags)).flatten();
+    ui.menu_separator();
+    let delete = ui.menu_item(t::to_bin()).icon(IconName::Trash).danger().clicked();
+    act.or_else(|| delete.then(|| Act::Delete(clips.iter().map(|c| c.path.clone()).collect())))
+}
+
 fn clip_items(ui: &mut Ui<'_>, c: &Clip, known: &[String]) -> Option<Act> {
     let mut act = None;
     let mut item = |ui: &mut Ui<'_>, text: &str, icon: IconName, what: fn(PathBuf) -> Act| {
@@ -288,28 +341,14 @@ fn clip_items(ui: &mut Ui<'_>, c: &Clip, known: &[String]) -> Option<Act> {
     item(ui, t::open(), IconName::Play, Act::Open);
     item(ui, t::show_in_folder(), IconName::Folder, Act::Show);
     item(ui, t::copy_file(), IconName::Copy, Act::Copy);
+    item(ui, t::pick(), IconName::Check, Act::Pick);
     ui.menu_separator();
     item(ui, t::rename(), IconName::Edit, |p| Act::Edit(p, false));
     item(ui, t::trim(), IconName::Scissors, Act::Trim);
-    let mut toggled = None;
-    ui.submenu(t::tags()).icon(IconName::Tag).children(|ui| {
-        // Its own first, so that they can always be taken off.
-        let others = known.iter().filter(|t| !c.tags.contains(t));
-        for tag in c.tags.iter().chain(others).take(12) {
-            if ui.menu_item(format_args!("#{tag}")).checked(c.tags.contains(tag)).clicked() {
-                toggled = Some(Act::Toggle(c.path.clone(), tag.clone()));
-            }
-        }
-        if !known.is_empty() {
-            ui.menu_separator();
-        }
-        if ui.menu_item(t::new_tag()).icon(IconName::Plus).clicked() {
-            toggled = Some(Act::Edit(c.path.clone(), true));
-        }
-    });
+    let toggled = ui.submenu(t::tags()).icon(IconName::Tag).children(|ui| tag_choices(ui, &[c], known, Act::Edit(c.path.clone(), true))).flatten();
     ui.menu_separator();
     if ui.menu_item(t::to_bin()).icon(IconName::Trash).danger().clicked() {
-        act = Some(Act::Delete(c.path.clone()));
+        act = Some(Act::Delete(vec![c.path.clone()]));
     }
     toggled.or(act)
 }
@@ -366,6 +405,34 @@ fn sum_row(ui: &mut Ui<'_>, s: &Sum, most: usize, tag: bool) -> Option<Act> {
         act = Some(Act::Find(name));
     }
     act
+}
+
+impl Library {
+    /// Selects a clip or lets it go, or with `range` selects all from the last one clicked to it, as
+    /// they are in `shown`.
+    fn pick(&mut self, shown: &[PathBuf], path: &Path, range: bool) {
+        let place = |p: &Path| shown.iter().position(|s| s == p);
+        let from = self.anchor.as_deref().filter(|_| range).and_then(place);
+        if let (Some(a), Some(b)) = (from, place(path)) {
+            self.picked.extend(shown[a.min(b)..=a.max(b)].iter().cloned());
+            return;
+        }
+        if !self.picked.remove(path) {
+            self.picked.insert(path.to_owned());
+        }
+        self.anchor = Some(path.to_owned());
+    }
+
+    /// With the first ones shown selected, to be drawn.
+    #[cfg(test)]
+    pub fn pick_example(&mut self) {
+        self.picked = self.faces.keys().filter(|p| !p.to_string_lossy().contains(" 0.")).cloned().collect();
+    }
+
+    fn unpick(&mut self) {
+        self.picked.clear();
+        self.anchor = None;
+    }
 }
 
 impl Clipper {
@@ -430,9 +497,19 @@ impl Clipper {
         }
     }
 
-    /// Folds the clips: their page is not looked at.
+    /// Folds the clips and selects none: their page is not looked at.
     pub fn rest(&mut self) {
         self.library.open.clear();
+        self.library.unpick();
+    }
+
+    /// Whether Ctrl and Shift are held.
+    fn held(&self) -> (bool, bool) {
+        #[cfg(test)]
+        let held = || self.library.held;
+        #[cfg(not(test))]
+        let held = system::held;
+        held()
     }
 
     fn act(&mut self, ui: &mut Ui<'_>, act: Act) {
@@ -471,25 +548,27 @@ impl Clipper {
                 ui.open_dialog("clip");
             }
             Act::Trim(path) => self.open_trim(ui, path),
-            Act::Toggle(path, tag) => self.change(|clips| {
-                if let Some(c) = clips.iter_mut().find(|c| c.path == path) {
-                    match c.tags.iter().position(|t| *t == tag) {
-                        Some(i) => drop(c.tags.remove(i)),
-                        None => add_tag(c, &tag),
-                    }
-                }
-            }),
-            Act::Delete(path) => {
+            Act::Pick(path) => self.library.pick(&[], &path, false),
+            Act::Toggle(paths, tag) => self.change(|clips| toggle_tag(clips, &paths, &tag)),
+            Act::AddTags => {
+                self.library.adding = Some(Typing::default());
+                ui.open_dialog("tags");
+            }
+            Act::Delete(paths) => {
                 self.let_go();
+                paths.iter().for_each(|p| _ = self.library.picked.remove(p));
                 let l = &mut self.library;
                 l.looked = None;
                 let (missing, trouble) = (l.missing.clone(), l.trouble.clone());
-                ui.request_repaint_after(Duration::from_millis(150));
+                let waker = ui.waker();
                 std::thread::spawn(move || {
-                    if system::recycle(&path) || gone(&path) {
-                        missing.lock().unwrap().insert(path);
-                    } else {
-                        *trouble.lock().unwrap() = Some(format!("{}. {}", t::not_recycled(path.display()), t::maybe_open()));
+                    for path in paths {
+                        if system::recycle(&path) || gone(&path) {
+                            missing.lock().unwrap().insert(path);
+                        } else {
+                            *trouble.lock().unwrap() = Some(format!("{}. {}", t::not_recycled(path.display()), t::maybe_open()));
+                        }
+                        waker.wake();
                     }
                 });
             }
@@ -532,6 +611,30 @@ impl Clipper {
                 self.rename_clip(&path, &typing.text);
             } else if ui.is_dialog_open("clip") {
                 self.library.clip = Some((path, typing));
+            }
+        }
+        if let Some(mut typing) = self.library.adding.take() {
+            let mut done = false;
+            // Each word is a tag, with # or without.
+            let words: Vec<String> = typing.text.split_whitespace().map(|w| format!("#{}", w.trim_start_matches('#'))).collect();
+            let (_, tags) = split(&words.join(" "));
+            ui.dialog("tags").title(t::add_tags()).children(|ui| {
+                ui.column().w_fill().gap(12).children(|ui| {
+                    let entered = field(ui, &mut typing.text, &mut typing.selection, t::tags(), None, true).submitted();
+                    ui.text(t::tags_apart()).text_sm().line_height(look::SMALL_LINE).muted();
+                    done = (entered | buttons(ui, "tags", !tags.is_empty())) && !tags.is_empty();
+                });
+            });
+            if done {
+                ui.close_dialog("tags");
+                let picked = self.library.picked.clone();
+                self.change(|clips| {
+                    for c in clips.iter_mut().filter(|c| picked.contains(&c.path)) {
+                        tags.iter().for_each(|t| add_tag(c, t));
+                    }
+                });
+            } else if ui.is_dialog_open("tags") {
+                self.library.adding = Some(typing);
             }
         }
         if let Some((from, mut typing)) = self.library.tag.take() {
@@ -613,6 +716,9 @@ impl Clipper {
         let missing = self.library.missing.lock().unwrap().clone();
         let query = &self.library.query.text;
         let shown: Vec<&Clip> = self.clips.iter().rev().filter(|c| !missing.contains(&c.path) && matches(c, query)).collect();
+        // What cannot be seen is not to be changed along with the rest.
+        self.library.picked.retain(|p| shown.iter().any(|c| c.path == *p));
+        let picked: Vec<&Clip> = shown.iter().copied().filter(|c| self.library.picked.contains(&c.path)).collect();
         let mut act = None;
         if shown.is_empty() {
             let hint = t::press_hotkey(&self.config.lock().unwrap().hotkey);
@@ -638,7 +744,8 @@ impl Clipper {
                         open.look(ui, c.secs);
                     }
                     let large = open.as_ref().and_then(|o| o.large.as_ref());
-                    let chosen = clip_row(ui, c, large.or(face.as_ref()), turn, &known);
+                    let together = if picked.iter().any(|p| p.path == c.path) { &picked[..] } else { &[] };
+                    let chosen = clip_row(ui, c, large.or(face.as_ref()), turn, &known, together);
                     if let Some(open) = open {
                         open.turn = turn;
                         details(ui, c, open);
@@ -649,10 +756,36 @@ impl Clipper {
             });
             self.library.open.retain(|o| o.stays || o.turn > 0.0);
         }
-        if let Some(act) = act {
-            self.act(ui, act);
+        let mut unpick = false;
+        if !picked.is_empty() {
+            ui.row().w_fill().p(8).pl(14).gap(8).items_center().bg(SURFACE).border(1, LINE).rounded(14).children(|ui| {
+                let bytes = picked.iter().map(|c| c.bytes).sum();
+                ui.text(t::picked_clips(clips_text(picked.len()), size_text(bytes))).text_color(SOFT).w_fill().truncate();
+                let tags = ui.button(t::tags()).icon(IconName::Tag).response();
+                act = ui.dropdown_menu(&tags).align(Align::End).children(|ui| tag_choices(ui, &picked, &known, Act::AddTags)).flatten().or(act.take());
+                if ui.button(t::to_bin()).icon(IconName::Trash).clicked() {
+                    act = Some(Act::Delete(picked.iter().map(|c| c.path.clone()).collect()));
+                }
+                unpick = ui.button(t::unpick()).icon(IconName::Close).icon_only().ghost().tooltip(t::unpick()).clicked();
+            });
+        }
+        let (ctrl, shift) = self.held();
+        match act {
+            // With some selected, a click goes on with that.
+            Some(Act::Unfold(path)) if ctrl || shift || !picked.is_empty() => {
+                let shown: Vec<PathBuf> = shown.iter().map(|c| c.path.clone()).collect();
+                self.library.pick(&shown, &path, shift);
+                ui.request_repaint();
+            }
+            Some(act) => self.act(ui, act),
+            None => {}
         }
         self.dialogs(ui);
+        // After the menus and dialogs, which it closes first.
+        if unpick || (!self.library.picked.is_empty() && ui.take_key(Key::Escape)) {
+            self.library.unpick();
+            ui.request_repaint();
+        }
     }
 
     pub fn stats_ui(&mut self, ui: &mut Ui<'_>) {
@@ -728,13 +861,21 @@ fn phases(turn: f32) -> (f32, f32) {
 }
 
 /// The picture of a clip, which grows out of its row to its place under the title as the clip unfolds.
-fn picture(ui: &mut Ui<'_>, c: &Clip, picture: Option<&Bitmap>, turn: f32) {
+fn picture(ui: &mut Ui<'_>, c: &Clip, picture: Option<&Bitmap>, turn: f32, picked: bool) {
     let (drop, grow) = phases(turn);
     let (w, h) = (SMALL.0 + (LARGE.0 - SMALL.0) * grow, SMALL.1 + (LARGE.1 - SMALL.1) * grow);
     let top = (ROW - SMALL.1) / 2.0;
     ui.stack().absolute().left(8).top(top + (ROW - top) * drop).size(w, h).bg(RAISED).rounded(8).children(|ui| {
         if let Some(picture) = picture {
             ui.image(picture).size(w, h).alt(t::clip_frame());
+        }
+        if picked {
+            ui.stack().absolute().left(4).top(4).size(18, 18).children(|ui| {
+                ui.canvas(18, 18).pointer_events_none().aria_label(t::picked()).paint(|p| {
+                    p.rounded(Rect::new(0.0, 0.0, 18.0, 18.0), 9.0, WHITE);
+                    p.icon(IconName::Check, Rect::new(3.0, 3.0, 12.0, 12.0), look::BLACK);
+                });
+            });
         }
         // Unfolded, the length is among the details.
         if turn >= 1.0 {
@@ -782,9 +923,12 @@ fn details(ui: &mut Ui<'_>, c: &Clip, open: &mut Open) {
     open.tall = whole.rect().h;
 }
 
-fn clip_row(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, turn: f32, known: &[String]) -> Option<Act> {
+/// `picked` are the clips selected, if this is one of them.
+fn clip_row(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, turn: f32, known: &[String], picked: &[&Clip]) -> Option<Act> {
     let mut act = None;
-    let (_, row) = ui.row().w_fill().h(ROW).px(8).gap(12).items_center().rounded(12).hover(|s| s.bg(SURFACE)).children_with_response(|ui| {
+    let items = |ui: &mut Ui<'_>| if picked.is_empty() { clip_items(ui, c, known) } else { picked_items(ui, picked, known) };
+    let (back, over) = if picked.is_empty() { (SURFACE.alpha(0.0), SURFACE) } else { (RAISED, RAISED) };
+    let (_, row) = ui.row().w_fill().h(ROW).px(8).gap(12).items_center().rounded(12).bg(back).hover(|s| s.bg(over)).children_with_response(|ui| {
         // The picture is drawn over the row, and leaves its place to the title.
         ui.column().w_fill().ml((SMALL.0 + 12.0) * (1.0 - phases(turn).1)).gap(2).children(|ui| {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -804,11 +948,11 @@ fn clip_row(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, turn: f32, known: 
         if ui.button(t::open()).icon(IconName::Play).icon_only().tooltip(t::open()).clicked() {
             act = Some(Act::Open(c.path.clone()));
         }
-        picture(ui, c, face, turn);
+        picture(ui, c, face, turn, !picked.is_empty());
         let button = dots(ui, t::clip_actions());
-        act = ui.dropdown_menu(&button).align(Align::End).children(|ui| clip_items(ui, c, known)).flatten().or(act.take());
+        act = ui.dropdown_menu(&button).align(Align::End).children(items).flatten().or(act.take());
     });
-    let act = ui.context_menu(&row).children(|ui| clip_items(ui, c, known)).flatten().or(act);
+    let act = ui.context_menu(&row).children(items).flatten().or(act);
     act.or_else(|| row.clicked().then(|| Act::Unfold(c.path.clone())))
 }
 
@@ -878,6 +1022,65 @@ mod tests {
         app.rename_clip(&path, "Клатч");
         assert!(app.clips[0].title == "Клатч" && tags(&app).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn clips_are_changed_together() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        let mut app = Clipper::new(None, true);
+        // The last is at the top.
+        app.clips = ["Раз", "Два", "Три", "Четыре"].map(|n| clip(Path::new(&format!("{n}.mp4")), n, &[], &["Roblox"], 30.0)).into();
+        app.clips[3].tags = vec!["ace".into()];
+        app.panel.page = Page::Clips;
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
+        let click = |h: &mut cpui_test::Harness<Host>, name: &str, held| {
+            let row = h.get(Role::Label, name).rect();
+            h.app.0.library.held = held;
+            h.click_at((row.x + 300.0, row.y + 5.0));
+            h.app.0.library.held = (false, false);
+            h.frame();
+        };
+        let picked = |h: &cpui_test::Harness<Host>| {
+            let mut names: Vec<String> = h.app.0.library.picked.iter().map(|p| p.display().to_string()).collect();
+            names.sort();
+            names.join(" ")
+        };
+        click(&mut h, "Четыре", (true, false));
+        click(&mut h, "Два", (false, true));
+        assert_eq!(picked(&h), "Два.mp4 Три.mp4 Четыре.mp4");
+        assert!(h.find(Role::Label, "Выделено: 3 клипа · 3 МБ").is_some());
+        // Without a key a click goes on, and unfolds nothing.
+        click(&mut h, "Три", (false, false));
+        assert_eq!(picked(&h), "Два.mp4 Четыре.mp4");
+        assert!(h.app.0.library.open.is_empty());
+
+        let tags = |h: &cpui_test::Harness<Host>| h.app.0.clips.iter().map(|c| c.tags.join(" ")).collect::<Vec<_>>();
+        // One of the two has it: now both do, and then neither. The menu stays open meanwhile.
+        h.click(Role::Button, "Теги");
+        for after in [["", "ace", "", "ace"], ["", "", "", ""]] {
+            h.click(Role::MenuItemCheckBox, "#ace");
+            assert_eq!(tags(&h), after);
+        }
+        h.click(Role::MenuItem, "Новый тег…");
+        h.type_text("fail #Win");
+        h.key(Key::Enter);
+        assert_eq!(tags(&h), ["", "fail win", "", "fail win"]);
+
+        // What the search hides is let go of.
+        h.settle();
+        h.app.0.library.query.text = "Четыре".into();
+        h.frame();
+        assert_eq!(picked(&h), "Четыре.mp4");
+        h.key(Key::Escape);
+        assert_eq!(picked(&h), "");
+        click(&mut h, "Четыре", (false, false));
+        assert_eq!(h.app.0.library.open.len(), 1);
     }
 
     #[test]

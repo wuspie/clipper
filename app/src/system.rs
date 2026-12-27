@@ -11,6 +11,7 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetForegroundWindow, IsWindow, PM_QS_POSTMESSAGE, PM_REMOVE, PeekMessageW, SW_SHOWNORMAL, SetForegroundWindow,
@@ -108,6 +109,14 @@ pub fn copy_file(path: &Path) -> bool {
 
 pub fn elevated() -> bool {
     is_elevated(unsafe { GetCurrentProcess() })
+}
+
+/// Whether Ctrl and Shift are held, as of the input being handled. CPUI tells it only to its own
+/// tables.
+#[cfg_attr(test, expect(dead_code))]
+pub fn held() -> (bool, bool) {
+    let held = |key: u16| unsafe { GetKeyState(key.into()) } < 0;
+    (held(VK_CONTROL), held(VK_SHIFT))
 }
 
 pub fn front_window() -> isize {
