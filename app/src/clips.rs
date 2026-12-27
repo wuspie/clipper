@@ -17,6 +17,10 @@ use crate::text as t;
 use crate::trim::Trim;
 use crate::{film, nlu, system};
 
+/// The tag of clips saved at once, which wait for a name or another tag. The same in every
+/// language, or a change of the language would part them.
+pub const INBOX: &str = "inbox";
+
 /// What is being typed in a dialog.
 #[derive(Default)]
 struct Typing {
@@ -195,6 +199,14 @@ fn rename(clip: &Clip, title: &str) -> std::io::Result<PathBuf> {
     std::fs::rename(&clip.path, &path)?;
     film::move_face(&clip.path, &path);
     Ok(path)
+}
+
+/// Gives a clip a tag, with which it is sorted.
+fn add_tag(c: &mut Clip, tag: &str) {
+    if !c.tags.iter().any(|t| t == tag) {
+        c.tags.retain(|t| t != INBOX);
+        c.tags.push(tag.to_owned());
+    }
 }
 
 /// Puts `to` in the place of the tag `from`, or nothing.
@@ -450,7 +462,8 @@ impl Clipper {
             Act::Edit(path, tag) => {
                 let Some(c) = self.clips.iter().find(|c| c.path == path) else { return };
                 let mut text = c.title.clone();
-                c.tags.iter().for_each(|t| text += &format!(" #{t}"));
+                // It goes once there is anything else, so it is not to be typed over.
+                c.tags.iter().filter(|t| *t != INBOX).for_each(|t| text += &format!(" #{t}"));
                 if tag {
                     text += " #";
                 }
@@ -462,7 +475,7 @@ impl Clipper {
                 if let Some(c) = clips.iter_mut().find(|c| c.path == path) {
                     match c.tags.iter().position(|t| *t == tag) {
                         Some(i) => drop(c.tags.remove(i)),
-                        None => c.tags.push(tag),
+                        None => add_tag(c, &tag),
                     }
                 }
             }),
@@ -561,8 +574,12 @@ impl Clipper {
     }
 
     fn rename_clip(&mut self, path: &Path, text: &str) {
-        let (title, tags) = split(text);
+        let (title, mut tags) = split(text);
         let Some(i) = self.clips.iter().position(|c| c.path == path) else { return };
+        if title.is_empty() && tags.is_empty() && self.clips[i].tags.iter().any(|t| t == INBOX) {
+            // Nothing was said of it yet.
+            tags.push(INBOX.into());
+        }
         let mut path = self.clips[i].path.clone();
         if title != self.clips[i].title {
             self.let_go();
@@ -650,7 +667,7 @@ impl Clipper {
             let mut all = Sum::default();
             clips.iter().for_each(|c| all.add(c));
             let games = sums(&clips, |c| vec![game(c)]);
-            let tags = sums(&clips, |c| c.tags.iter().map(String::as_str).collect());
+            let tags = sums(&clips, |c| c.tags.iter().map(String::as_str).filter(|t| *t != INBOX).collect());
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().gap(18).pr(4).children(|ui| {
                     ui.row().w_fill().gap(10).children(|ui| {
@@ -667,7 +684,7 @@ impl Clipper {
                             for s in list {
                                 act = sum_row(ui, s, list[0].clips, tag).or(act.take());
                             }
-                            let bare = clips.iter().filter(|c| c.tags.is_empty()).count();
+                            let bare = clips.iter().filter(|c| c.tags.iter().all(|t| t == INBOX)).count();
                             if tag && bare > 0 {
                                 // In line with the names above.
                                 ui.row().px(8).children(|ui| _ = ui.text(t::untagged(clips_text(bare))).text_sm().muted());
@@ -836,6 +853,31 @@ mod tests {
         h.click(Role::MenuItem, "Убрать из всех клипов");
         h.click(Role::Button, "Убрать");
         assert!(h.app.0.clips[0].tags.is_empty());
+    }
+
+    #[test]
+    fn a_clip_is_sorted_by_a_name_or_a_tag() {
+        let mut app = Clipper::new(None, true);
+        let tags = |app: &Clipper| app.clips[0].tags.clone();
+        app.clips = vec![clip(Path::new("0.mp4"), "", &[INBOX], &["Minecraft"], 30.0)];
+        // Saved as it was.
+        app.rename_clip(Path::new("0.mp4"), "");
+        assert_eq!(tags(&app), [INBOX]);
+        app.rename_clip(Path::new("0.mp4"), "#ace");
+        assert_eq!(tags(&app), ["ace"]);
+
+        app.clips[0].tags = vec![INBOX.into()];
+        add_tag(&mut app.clips[0], "fail");
+        assert_eq!(tags(&app), ["fail"]);
+
+        let dir = std::env::temp_dir().join(format!("clipper-inbox-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("2026-12-25 22-30-15 Minecraft.mp4");
+        std::fs::write(&path, "x").unwrap();
+        app.clips = vec![clip(&path, "", &[INBOX], &["Minecraft"], 30.0)];
+        app.rename_clip(&path, "Клатч");
+        assert!(app.clips[0].title == "Клатч" && tags(&app).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub struct Facts<'a> {
     pub front: Option<&'a (WindowInfo, bool)>,
     pub elevated: bool,
     pub hotkey_error: Option<&'a str>,
+    /// Of the one that saves at once.
+    pub quick_error: Option<&'a str>,
     pub free_bytes: Option<u64>,
     pub autostart: bool,
     /// Loudest sound of each track lately, in dB; `None` where nothing was measured.
@@ -152,9 +154,11 @@ pub fn checks(f: &Facts<'_>) -> Vec<Check> {
     add(t::microphone(), if f.sound[2].is_some() { Level::Good } else { Level::Warning }, sound(f.sound[2]), f.sound[2].is_none().then_some(Fix::Settings));
     add("Discord", Level::Good, sound(f.sound[3]), None);
 
-    match f.hotkey_error {
-        Some(e) => add(t::hotkey(), Level::Bad, e.to_owned(), Some(Fix::Settings)),
-        None => add(t::hotkey(), Level::Good, f.config.hotkey.clone(), None),
+    match (f.hotkey_error, f.quick_error) {
+        (Some(e), _) => add(t::hotkey(), Level::Bad, e.to_owned(), Some(Fix::Settings)),
+        (None, Some(e)) => add(t::hotkey(), Level::Warning, e.to_owned(), Some(Fix::Settings)),
+        (None, None) if f.config.quick_hotkey.is_empty() => add(t::hotkey(), Level::Good, f.config.hotkey.clone(), None),
+        (None, None) => add(t::hotkey(), Level::Good, format!("{} · {}", f.config.hotkey, f.config.quick_hotkey), None),
     }
     let folder = f.config.folder.display();
     match f.free_bytes.map(|b| b as f64 / 1073741824.0) {
@@ -173,7 +177,7 @@ mod tests {
 
     fn facts<'a>(config: &'a Config, status: Option<&'a Status>) -> Facts<'a> {
         Facts {
-            config, status, silent: Duration::ZERO, fatal: None, restarts: 0, game: None, front: None, elevated: false, hotkey_error: None,
+            config, status, silent: Duration::ZERO, fatal: None, restarts: 0, game: None, front: None, elevated: false, hotkey_error: None, quick_error: None,
             free_bytes: Some(100 << 30), autostart: true, sound: [Some(-20.0); 4],
         }
     }
@@ -190,6 +194,9 @@ mod tests {
 
         let black = Status { bright: Some(0), ..good.clone() };
         assert_eq!(level(&checks(&facts(&config, Some(&black))), "Картинка").0, Level::Warning);
+
+        let taken = checks(&Facts { quick_error: Some("занята"), ..facts(&config, Some(&good)) });
+        assert_eq!(level(&taken, "Горячая клавиша"), (Level::Warning, Some(Fix::Settings)));
 
         let late = Facts { silent: Duration::from_secs(9), ..facts(&config, Some(&good)) };
         assert_eq!(level(&checks(&late), "Рекордер").0, Level::Waiting);

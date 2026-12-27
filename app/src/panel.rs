@@ -32,8 +32,8 @@ pub struct Panel {
     autostart: bool,
     free: Option<u64>,
     folder_selection: Selection,
-    /// The next keys pressed become the hotkey.
-    recording: bool,
+    /// The next keys pressed become this hotkey.
+    recording: Option<Hotkey>,
     /// The maximize button is hovered and pressed.
     maximize: (bool, bool),
 }
@@ -42,7 +42,7 @@ impl Panel {
     pub fn new(config: &Config) -> Panel {
         Panel {
             folder_selection: Selection::default(),
-            recording: false,
+            recording: None,
             maximize: (false, false),
             page: Page::Doctor,
             draft: config.clone(),
@@ -74,6 +74,7 @@ impl Clipper {
             front: self.front.as_ref(),
             elevated: self.elevated,
             hotkey_error: self.hotkey_error.as_deref(),
+            quick_error: self.quick_error.as_deref(),
             free_bytes: self.panel.free,
             autostart: self.panel.autostart,
             sound,
@@ -120,7 +121,7 @@ impl Clipper {
     fn open_settings(&mut self) {
         self.panel.draft = self.config();
         self.panel.folder = self.panel.draft.folder.display().to_string();
-        self.panel.recording = false;
+        self.panel.recording = None;
         self.panel.page = Page::Settings;
     }
 
@@ -295,7 +296,11 @@ impl Clipper {
                     setting(ui, true, t::hotkey(), t::hotkey_about(), |ui| {
                         ui.spacer();
                         // Past the room around the keys, which is seen only under the pointer.
-                        ui.row().translate(4, 0).children(|ui| hotkey(ui, &mut p.draft.hotkey, &mut p.recording));
+                        ui.row().translate(4, 0).children(|ui| hotkey(ui, Hotkey::Clip, &mut p.draft.hotkey, &mut p.recording));
+                    });
+                    setting(ui, false, t::quick_hotkey(), t::quick_hotkey_about(), |ui| {
+                        ui.spacer();
+                        ui.row().translate(4, 0).children(|ui| hotkey(ui, Hotkey::Quick, &mut p.draft.quick_hotkey, &mut p.recording));
                     });
                     setting(ui, false, t::film(), t::film_about(), |ui| {
                         ui.spacer();
@@ -400,7 +405,7 @@ impl Clipper {
             }
             if ui.button(t::apply()).primary().disabled(self.panel.folder.trim().is_empty()).clicked() {
                 let result = self.apply(self.panel.draft.clone());
-                self.panel.error = result.err().or_else(|| self.hotkey_error.clone());
+                self.panel.error = result.err().or_else(|| self.hotkey_error.clone()).or_else(|| self.quick_error.clone());
                 self.panel.looked = None;
             }
         });
@@ -520,22 +525,42 @@ pub fn key_names(hotkey: &str) -> impl Iterator<Item = String> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hotkey {
+    Clip,
+    /// Saves at once, and can be turned off.
+    Quick,
+}
+
 /// The hotkey as keycaps. Pressed, it takes the next combination typed.
-fn hotkey(ui: &mut Ui<'_>, value: &mut String, recording: &mut bool) {
-    if *recording {
+fn hotkey(ui: &mut Ui<'_>, which: Hotkey, value: &mut String, recording: &mut Option<Hotkey>) {
+    let now = *recording == Some(which);
+    if now {
         if ui.take_key(Key::Escape) {
-            *recording = false;
+            *recording = None;
+        } else if which == Hotkey::Quick && ui.take_key(Key::Backspace) {
+            value.clear();
+            *recording = None;
         } else if let Some(typed) = combinations().find(|c| Shortcut::parse(c).is_some_and(|s| ui.shortcut_pressed(s))) {
             *value = typed;
-            *recording = false;
+            *recording = None;
         }
     }
-    let label = if *recording { t::press_keys() } else { t::change_hotkey() };
+    let now = *recording == Some(which);
+    let label = match which {
+        _ if !now => t::change_hotkey(),
+        Hotkey::Clip => t::press_keys(),
+        Hotkey::Quick => t::press_keys_or_off(),
+    };
     let (_, pressed) = ui.row().h(36).px(4).gap(4).items_center().rounded(10).hover(|s| s.bg(RAISED)).children_with_response(|ui| {
-        if *recording {
+        if now {
             ui.row().h(28).px(12).items_center().bg(WHITE).rounded(8).children(|ui| {
                 ui.text(label).text_sm().font_medium().text_color(look::BLACK);
             });
+            return;
+        }
+        if value.is_empty() {
+            ui.text(t::hotkey_off()).text_color(SOFT);
             return;
         }
         for name in key_names(value) {
@@ -546,7 +571,7 @@ fn hotkey(ui: &mut Ui<'_>, value: &mut String, recording: &mut bool) {
     });
     ui.tooltip_with(&pressed, label);
     if pressed.clicked() {
-        *recording = !*recording;
+        *recording = (!now).then_some(which);
     }
 }
 
@@ -574,6 +599,34 @@ mod tests {
     fn every_combination_is_a_shortcut() {
         assert!(combinations().all(|c| Shortcut::parse(&c).is_some()));
         assert!(combinations().any(|c| c == "alt-f8") && !combinations().any(|c| c == "a" || c == "shift-a"));
+    }
+
+    #[test]
+    fn the_quick_hotkey_is_changed_and_turned_off() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        let mut app = Clipper::new(None, true);
+        app.open_settings();
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 1500.0), Host(app));
+        // Both begin with the same words, and only this one is recorded.
+        let press = |h: &mut cpui_test::Harness<Host>, key: cpui::KeyCode| {
+            let at = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("F8")).nth(1).unwrap().rect();
+            h.click_at((at.x + 4.0, at.y + 4.0));
+            assert_eq!(h.app.0.panel.recording, Some(Hotkey::Quick));
+            match key {
+                cpui::KeyCode::Named(k) => h.key(k),
+                _ => h.shortcut(Shortcut::parse("alt-shift-f8").unwrap()),
+            };
+        };
+        press(&mut h, cpui::KeyCode::Char('x'));
+        assert_eq!((h.app.0.panel.draft.quick_hotkey.as_str(), h.app.0.panel.draft.hotkey.as_str()), ("alt-shift-f8", "alt-f8"));
+        press(&mut h, cpui::KeyCode::Named(Key::Backspace));
+        assert!(h.app.0.panel.draft.quick_hotkey.is_empty() && h.app.0.panel.recording.is_none());
     }
 
     /// Draws every screen with the system's fonts into the folder `OUT`, as raw BGRA:
@@ -689,7 +742,7 @@ mod tests {
 
         let mut app = Clipper::new(None, true);
         lang::choose(&tag);
-        app.hotkey_error = None;
+        (app.hotkey_error, app.quick_error) = (None, None);
         app.update = State::Ready(2);
         app.status = Some(Status {
             timeline, secs: 300.0, bytes: 90 << 20, encoder: "obs_nvenc_hevc_tex".into(), mode: "game".into(), bright: Some(200), active: true, ram: 290 << 20, ..Status::default()
@@ -761,7 +814,7 @@ mod tests {
                     app.library.trim = None;
                 }
             }
-            draw(&format!("{page:?}"), (760.0, if page == Page::Settings { 1380.0 } else { 720.0 }), &mut screen);
+            draw(&format!("{page:?}"), (760.0, if page == Page::Settings { 1500.0 } else { 720.0 }), &mut screen);
             draw(&format!("{page:?}-narrow"), (600.0, 720.0), &mut screen);
         }
     }

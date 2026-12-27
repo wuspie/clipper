@@ -210,6 +210,9 @@ pub fn told(error: &str) -> String {
 // The settings.
 texts! {
     clip: "Clip", "Клип", "Clip", "Clipe", "Clip";
+    quick_hotkey: "Save at once", "Сохранить сразу", "Guardar al instante", "Salvar na hora", "Sofort speichern";
+    quick_hotkey_about: "The whole buffer, without the window. The clip gets the tag #inbox", "Весь буфер, без окна. Клип получит тег #inbox", "Todo el búfer, sin ventana. El clip recibe la etiqueta #inbox", "O buffer inteiro, sem janela. O clipe recebe a tag #inbox", "Der ganze Puffer, ohne Fenster. Der Clip bekommt den Tag #inbox";
+    hotkey_off: "Off", "Выключено", "Desactivado", "Desativado", "Aus";
     hotkey_about: "Click it to change it", "Нажмите на неё, чтобы сменить", "Haz clic para cambiarlo", "Clique para mudar", "Zum Ändern anklicken";
     film: "Frames on the bar", "Кадры на полосе", "Fotogramas en la barra", "Quadros na barra", "Bilder auf der Leiste";
     film_about: "And trimming with the mouse. A plain bar without them", "И обрезка мышью. Без них обычная полоса", "Y recorte con el ratón. Sin ellos, una barra simple", "E corte com o mouse. Sem eles, uma barra simples", "Und Kürzen mit der Maus. Ohne sie eine einfache Leiste";
@@ -261,6 +264,7 @@ texts! {
     revert: "Discard", "Отменить", "Descartar", "Descartar", "Verwerfen";
     apply: "Apply", "Применить", "Aplicar", "Aplicar", "Anwenden";
     press_keys: "Press a combination, Esc cancels", "Нажмите сочетание, Esc отменяет", "Pulsa una combinación, Esc cancela", "Pressione uma combinação, Esc cancela", "Kombination drücken, Esc bricht ab";
+    press_keys_or_off: "Press a combination, Backspace turns off", "Нажмите сочетание, Backspace выключает", "Pulsa una combinación, Retroceso desactiva", "Pressione uma combinação, Backspace desativa", "Kombination drücken, Rücktaste schaltet aus";
     change_hotkey: "Change the hotkey", "Сменить горячую клавишу", "Cambiar el atajo", "Mudar o atalho", "Tastenkürzel ändern";
 }
 

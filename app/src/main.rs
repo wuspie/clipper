@@ -39,7 +39,7 @@ use config::{Clip, Config, Rule};
 use detect::{Game, Seen, WindowInfo};
 use menu::{Menu, Pick};
 use popup::{Outcome, Popup};
-use recorder::{Event, Recorder, Status};
+use recorder::{Event, Recorder, Segment, Status};
 use text as t;
 
 const ID: &str = "io.github.clipper.app";
@@ -53,6 +53,13 @@ enum Message {
     /// How trimming the clip at this path went, and the new clip.
     Trimmed(PathBuf, Result<Clip, String>),
     Update(update::State),
+}
+
+/// A clip saved without its window, until the recorder has told what there is of it.
+struct Quick {
+    suggested: String,
+    /// Seconds in the buffer and what they show.
+    marked: Option<(f64, Vec<Segment>)>,
 }
 
 /// A clip on its way to a file.
@@ -85,6 +92,8 @@ pub struct Clipper {
     shortcuts: Option<GlobalShortcuts>,
     hotkey: Option<Shortcut>,
     hotkey_error: Option<String>,
+    quick_hotkey: Option<Shortcut>,
+    quick_error: Option<String>,
     tray: Option<Tray>,
     /// The icon has the menu of Windows, as its right click could not be taken over.
     plain_menu: bool,
@@ -110,6 +119,9 @@ pub struct Clipper {
     before: isize,
     toast: Option<Toast>,
     pending: HashMap<u64, Pending>,
+    quick: HashMap<u64, Quick>,
+    /// When the last of them was asked for.
+    quick_at: Option<Instant>,
     next_id: u64,
     test: Option<Result<String, String>>,
     clips: Vec<Clip>,
@@ -149,6 +161,8 @@ impl Clipper {
             shortcuts: GlobalShortcuts::new(ID).ok(),
             hotkey: None,
             hotkey_error: None,
+            quick_hotkey: None,
+            quick_error: None,
             tray: None,
             plain_menu: false,
             menu: None,
@@ -169,6 +183,8 @@ impl Clipper {
             before: 0,
             toast: None,
             pending: HashMap::new(),
+            quick: HashMap::new(),
+            quick_at: None,
             next_id: 1,
             test: None,
             clips: config::load_clips(),
@@ -178,7 +194,7 @@ impl Clipper {
             installing: false,
             background,
         };
-        this.bind_hotkey();
+        this.bind_hotkeys();
         this
     }
 
@@ -186,25 +202,25 @@ impl Clipper {
         self.config.lock().unwrap().clone()
     }
 
-    fn bind_hotkey(&mut self) {
-        let text = self.config().hotkey;
+    fn bind_hotkeys(&mut self) {
+        let config = self.config();
         let Some(keys) = &self.shortcuts else {
             self.hotkey_error = Some(t::no_hotkeys().into());
             return;
         };
-        if let Some(old) = self.hotkey.take() {
+        // Both first, as they may have changed places.
+        for old in [self.hotkey.take(), self.quick_hotkey.take()].into_iter().flatten() {
             let _ = keys.unregister(old);
         }
-        self.hotkey_error = match Shortcut::parse(&text) {
-            None => Some(t::no_hotkey(&text)),
-            Some(s) => match keys.register(s, t::save_clip()) {
-                Ok(()) => {
-                    self.hotkey = Some(s);
-                    None
-                }
-                Err(e) => Some(t::hotkey_taken(&text, e)),
+        let bind = |text: &str, name: &str| match Shortcut::parse(text) {
+            None => (None, Some(t::no_hotkey(text))),
+            Some(s) => match keys.register(s, name) {
+                Ok(()) => (Some(s), None),
+                Err(e) => (None, Some(t::hotkey_taken(text, e))),
             },
         };
+        (self.hotkey, self.hotkey_error) = bind(&config.hotkey, t::save_clip());
+        (self.quick_hotkey, self.quick_error) = if config.quick_hotkey.is_empty() { (None, None) } else { bind(&config.quick_hotkey, t::quick_hotkey()) };
     }
 
     /// Takes new settings into use.
@@ -217,8 +233,8 @@ impl Clipper {
             }
         }
         // What went wrong with it is told in the language of the moment.
-        if new.hotkey != old.hotkey || new.lang != old.lang {
-            self.bind_hotkey();
+        if new.hotkey != old.hotkey || new.quick_hotkey != old.quick_hotkey || new.lang != old.lang {
+            self.bind_hotkeys();
         }
         if new.needs_restart(&old) {
             self.restart_recorder();
@@ -313,13 +329,14 @@ impl Clipper {
     }
 
     fn busy(&self) -> bool {
-        self.popup.is_some() || !self.pending.is_empty() || self.library.trim.as_ref().is_some_and(trim::Trim::working)
+        self.popup.is_some() || !self.pending.is_empty() || !self.quick.is_empty() || self.library.trim.as_ref().is_some_and(trim::Trim::working)
     }
 
-    /// Tags of the clips so far, the most used first and, of those, the latest.
+    /// Tags of the clips so far, the most used first and, of those, the latest. The one of clips
+    /// still to be sorted is not offered.
     fn known_tags(&self) -> Vec<String> {
         let mut known: Vec<(String, usize)> = Vec::new();
-        for tag in self.clips.iter().rev().flat_map(|c| &c.tags) {
+        for tag in self.clips.iter().rev().flat_map(|c| &c.tags).filter(|t| *t != clips::INBOX) {
             match known.iter_mut().find(|(t, _)| t == tag) {
                 Some((_, n)) => *n += 1,
                 None => known.push((tag.clone(), 1)),
@@ -337,15 +354,50 @@ impl Clipper {
         }
     }
 
+    /// Where to save a clip of `sources`, or of `suggested` if there are none.
+    fn clip_path(&self, sources: &[String], suggested: &str, title: &str) -> PathBuf {
+        // The last game in it, or else whatever there was.
+        let about = sources.iter().rfind(|s| *s != "Desktop").or(sources.last()).map_or(suggested, String::as_str);
+        let folder = config::file_name(about);
+        let name = config::file_name(&format!("{} {}", system::local_time(), if title.is_empty() { about } else { title }));
+        self.config().folder.join(if folder.is_empty() { "Desktop" } else { &folder }).join(format!("{name}.mp4"))
+    }
+
+    /// Saves the whole buffer without asking anything. The clip gets the tag of those to be sorted.
+    fn save_quick(&mut self) {
+        // Twice in a second is meant as once, and the names of the files are by the second.
+        if self.quick_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.quick_at = Some(Instant::now());
+        let id = self.new_id();
+        if !self.send(json!({ "cmd": "mark", "id": id })) {
+            self.notify(t::not_saved(t::not_running()), true);
+            return;
+        }
+        let suggested = self.game.as_ref().map_or("Desktop".to_owned(), |g| g.name.clone());
+        self.quick.insert(id, Quick { suggested, marked: None });
+    }
+
+    /// The recorder has told all about the moment `id`: what is left is to write it.
+    fn write_quick(&mut self, id: u64, frames: &[film::Frame]) {
+        let Some(q) = self.quick.remove(&id) else { return };
+        let (secs, timeline) = q.marked.unwrap_or((self.config().buffer_secs.into(), Vec::new()));
+        let sources = popup::sources(&timeline, secs);
+        let path = self.clip_path(&sources, &q.suggested, "");
+        // First, as the answer may be that there is no recorder any more.
+        self.pending.insert(id, Pending { title: String::new(), tags: vec![clips::INBOX.into()], sources, face: film::face(frames, secs), test: false });
+        if !self.send(json!({ "cmd": "save", "id": id, "secs": secs, "path": path })) {
+            self.pending.remove(&id);
+            self.notify(t::not_saved(t::not_running()), true);
+        }
+    }
+
     fn save_clip(&mut self, mut p: Popup) {
         let parsed = p.parsed();
         let secs = p.secs(&parsed);
         let sources = p.marked.as_ref().map(|m| popup::sources(&m.1, secs)).unwrap_or_default();
-        // The last game in it, or else whatever there was.
-        let about = sources.iter().rfind(|s| *s != "Desktop").or(sources.last()).cloned().unwrap_or_else(|| p.suggested.clone());
-        let folder = config::file_name(&about);
-        let name = config::file_name(&format!("{} {}", system::local_time(), if parsed.title.is_empty() { &about } else { &parsed.title }));
-        let path = self.config().folder.join(if folder.is_empty() { "Desktop" } else { &folder }).join(format!("{name}.mp4"));
+        let path = self.clip_path(&sources, &p.suggested, &parsed.title);
         let sent = self.send(json!({ "cmd": "save", "id": p.id, "secs": secs, "path": path }));
         let tags = parsed.tags.into_iter().map(|t| t.0).collect();
         p.leave();
@@ -407,11 +459,16 @@ impl Clipper {
             Event::Marked { id, secs, timeline } => {
                 if let Some(p) = self.popup.as_mut().filter(|p| p.id == id) {
                     p.marked = Some((secs, timeline));
+                } else if let Some(q) = self.quick.get_mut(&id) {
+                    q.marked = Some((secs, timeline));
                 }
             }
             Event::Frames { id, frames } => {
-                if let Some(p) = self.popup.as_mut().filter(|p| p.id == id) {
-                    p.set_frames(frames.iter().filter_map(|(ago, hex)| film::Frame::new(*ago, hex)).collect());
+                let frames = frames.iter().filter_map(|(ago, hex)| film::Frame::new(*ago, hex)).collect::<Vec<_>>();
+                match self.popup.as_mut().filter(|p| p.id == id) {
+                    Some(p) => p.set_frames(frames),
+                    // They come last of what is told of a moment.
+                    None => self.write_quick(id, &frames),
                 }
             }
             Event::Saved { id, path, secs, bytes } => {
@@ -450,7 +507,8 @@ impl Clipper {
                 if let Some(p) = &mut self.popup {
                     p.dead = true;
                 }
-                let lost: Vec<u64> = self.pending.drain().filter(|(_, p)| !p.test).map(|(id, _)| id).collect();
+                let lost = self.pending.drain().filter(|(_, p)| !p.test).map(|(id, _)| id);
+                let lost: Vec<u64> = lost.chain(self.quick.drain().map(|(id, _)| id)).collect();
                 for id in lost {
                     self.finish(id, t::not_saved(t::restarted()), true);
                 }
@@ -616,10 +674,19 @@ impl App for Clipper {
             }
         }
         // The key before anything else: the clip ends when it was pressed.
-        let mut clip = std::mem::take(&mut self.clip_picked);
+        let (mut clip, mut quick) = (std::mem::take(&mut self.clip_picked), false);
         if let Some(keys) = &self.shortcuts {
             keys.wake_with(app.waker());
-            clip |= keys.events().into_iter().any(|e| matches!(e, cpui_desktop::Event::Pressed(_)));
+            for event in keys.events() {
+                match event {
+                    cpui_desktop::Event::Pressed(s) if Some(s) == self.quick_hotkey => quick = true,
+                    cpui_desktop::Event::Pressed(_) => clip = true,
+                    _ => {}
+                }
+            }
+        }
+        if quick {
+            self.save_quick();
         }
         if let Some(instance) = &self.instance {
             instance.wake_with(app.waker());
@@ -699,4 +766,40 @@ fn main() -> Result<(), cpui::Error> {
         update::install(&[]);
     }
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quick_clip_waits_to_be_sorted() {
+        let mut app = Clipper::new(None, true);
+        app.clips.clear();
+        app.quick.insert(7, Quick { suggested: "Desktop".into(), marked: None });
+        assert!(app.busy());
+        let timeline = vec![Segment { name: "Desktop".into(), from: 90.0, to: 40.0 }, Segment { name: "Minecraft".into(), from: 40.0, to: 0.0 }];
+        app.on_event(Event::Marked { id: 7, secs: 90.0, timeline });
+        assert_eq!(app.quick[&7].marked.as_ref().map(|m| m.0), Some(90.0));
+        // There is no recorder here to write it.
+        app.on_event(Event::Frames { id: 7, frames: Vec::new() });
+        assert!(app.quick.is_empty() && app.pending.is_empty() && app.toast.as_ref().is_some_and(|t| t.bad));
+
+        let path = app.clip_path(&["Desktop".into(), "Minecraft".into()], "Desktop", "");
+        assert!(path.parent().is_some_and(|p| p.ends_with("Minecraft")) && path.to_string_lossy().ends_with(" Minecraft.mp4"));
+        assert!(app.clip_path(&[], "Roblox", "Клатч").to_string_lossy().ends_with(" Клатч.mp4"));
+
+        // One that the recorder took with it is told about.
+        app.toast = None;
+        app.quick.insert(8, Quick { suggested: "Desktop".into(), marked: None });
+        app.on_event(Event::Stopped);
+        assert!(app.quick.is_empty() && app.toast.is_some_and(|t| t.bad));
+    }
+
+    #[test]
+    fn the_tag_of_unsorted_clips_is_not_offered() {
+        let mut app = Clipper::new(None, true);
+        app.clips = vec![Clip { tags: vec![clips::INBOX.into(), "ace".into()], ..Clip::default() }];
+        assert_eq!(app.known_tags(), ["ace"]);
+    }
 }

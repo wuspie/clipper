@@ -24,6 +24,8 @@ pub struct Rule {
 #[serde(default)]
 pub struct Config {
     pub hotkey: String,
+    /// Saves the whole buffer at once, without the window; empty for none.
+    pub quick_hotkey: String,
     pub folder: PathBuf,
     /// Pictures along the buffer in the save window, and its start to drag; else a plain bar.
     pub film: bool,
@@ -49,6 +51,7 @@ impl Default for Config {
         let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
         Config {
             hotkey: "alt-f8".into(),
+            quick_hotkey: "ctrl-f8".into(),
             folder: home.join("Videos").join("Clipper"),
             film: true,
             buffer_secs: 300,
@@ -208,6 +211,7 @@ mod tests {
     fn old_settings_load_with_new_fields() {
         let c: Config = serde_json::from_str(r#"{"hotkey":"f8"}"#).unwrap();
         assert_eq!((c.hotkey.as_str(), c.buffer_secs), ("f8", 300));
+        assert_eq!(c.quick_hotkey, "ctrl-f8");
     }
 
     #[test]
