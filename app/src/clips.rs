@@ -916,7 +916,10 @@ impl Clipper {
         let mut give_up = false;
         if let Some(s) = &self.shrink {
             ui.row().w_fill().p(8).pl(14).gap(8).items_center().bg(SURFACE).border(1, LINE).rounded(14).children(|ui| {
-                ui.text(t::shrinking(&s.title, s.percent)).text_color(SOFT).tabular_nums(true).w_fill().truncate();
+                ui.column().w_fill().gap(6).children(|ui| {
+                    ui.text(t::shrinking(&s.title, s.percent)).text_color(SOFT).tabular_nums(true).w_fill().truncate();
+                    look::progress(ui, s.percent, t::for_discord());
+                });
                 give_up = ui.button(t::cancel()).ghost().clicked();
             });
         }
@@ -1143,6 +1146,7 @@ mod tests {
         h.app.0.shrink = Some(crate::shrink::Shrink::example(1, "Клатч", 43));
         h.frame();
         assert!(h.find(Role::Label, "Сжимаю «Клатч» для Discord: 43%").is_some());
+        assert!(h.find(Role::ProgressIndicator, "Сжать для Discord").is_some());
         h.click(Role::Button, "Действия с клипом");
         assert!(h.find(Role::MenuItem, "Сжать для Discord").is_some());
         h.key(Key::Escape);

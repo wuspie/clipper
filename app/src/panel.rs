@@ -288,6 +288,7 @@ impl Clipper {
             self.panel.folder = path.display().to_string();
         }
         let (status, action) = update_status(&self.update);
+        let loading = if let State::Loading(_, percent) = self.update { Some(percent) } else { None };
         let (mut install, mut check) = (false, false);
         let p = &mut self.panel;
         ui.scroll().fill().children(|ui| {
@@ -365,7 +366,10 @@ impl Clipper {
                         }
                     });
                     setting(ui, false, t::updates(), &status, |ui| {
-                        ui.spacer();
+                        match loading {
+                            Some(percent) => look::progress(ui, percent, t::updates()),
+                            None => _ = ui.spacer(),
+                        }
                         // A build without a key has nothing to check with.
                         if !update::able() && !cfg!(test) {
                             return;
@@ -631,6 +635,26 @@ mod tests {
         assert_eq!((h.app.0.panel.draft.quick_hotkey.as_str(), h.app.0.panel.draft.hotkey.as_str()), ("alt-shift-f8", "alt-f8"));
         press(&mut h, cpui::KeyCode::Named(Key::Backspace));
         assert!(h.app.0.panel.draft.quick_hotkey.is_empty() && h.app.0.panel.recording.is_none());
+    }
+
+    #[test]
+    fn a_version_being_downloaded_has_a_bar() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        let mut app = Clipper::new(None, true);
+        app.open_settings();
+        app.update = State::Loading(9, 43);
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 1500.0), Host(app));
+        h.frame();
+        assert!(h.find(Role::ProgressIndicator, "Обновления").is_some());
+        h.app.0.update = State::Ready(9);
+        h.frame();
+        assert!(h.find(Role::ProgressIndicator, "Обновления").is_none());
     }
 
     /// Draws every screen with the system's fonts into the folder `OUT`, as raw BGRA:

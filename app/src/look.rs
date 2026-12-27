@@ -148,6 +148,16 @@ pub fn meter(ui: &mut Ui<'_>, db: Option<f32>) {
     });
 }
 
+/// How much of some work is done, as a bar that fills what is left of its row.
+pub fn progress(ui: &mut Ui<'_>, percent: u32, name: &str) {
+    let mut theme = ui.theme();
+    // The rest of the bar has to be seen on a card.
+    theme.muted = PICKED;
+    ui.with_theme(theme, |ui| {
+        ui.progress(f64::from(percent) / 100.0).w_fill().aria_label(name);
+    });
+}
+
 /// A short word in a rounded box: solid for the one that matters, outlined for the rest.
 pub fn chip(ui: &mut Ui<'_>, text: &str, solid: bool) -> Response {
     let c = ui.row().h(20).px(8).items_center().rounded_full();
