@@ -461,17 +461,18 @@ mod tests {
     fn a_version_that_ends_with_an_error_fails() {
         let dir = folder("trial");
         fs::write(dir.join("update/swap"), "1000").unwrap();
-        let end = |code: &str| Command::new("cmd").args(["/c", "exit", code]).spawn().unwrap();
+        // Without windows, which would open over what the user does.
+        let end = |code: &str| Command::new("cmd").args(["/c", "exit", code]).creation_flags(0x0800_0000).spawn().unwrap();
         assert!(!try_out(&dir, end("3"), TRIAL));
         assert!(try_out(&dir, end("0"), TRIAL));
-        let slow = || Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let slow = || Command::new("ping").args(["-n", "30", "127.0.0.1"]).creation_flags(0x0800_0000).stdout(std::process::Stdio::null()).spawn().unwrap();
         assert!(!try_out(&dir, slow(), Duration::from_millis(300)));
         fs::remove_file(dir.join("update/swap")).unwrap();
         let mut child = slow();
         let id = child.id();
         assert!(child.try_wait().unwrap().is_none());
         assert!(try_out(&dir, child, TRIAL));
-        let _ = Command::new("taskkill").args(["/f", "/pid", &id.to_string()]).output();
+        let _ = Command::new("taskkill").args(["/f", "/pid", &id.to_string()]).creation_flags(0x0800_0000).output();
         fs::remove_dir_all(dir).unwrap();
     }
 }
