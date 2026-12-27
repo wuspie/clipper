@@ -73,6 +73,8 @@ struct Pending {
     title: String,
     tags: Vec<String>,
     sources: Vec<String>,
+    /// How many seconds were asked for.
+    asked: f64,
     /// Made by the Doctor to look at, not to keep.
     test: bool,
 }
@@ -397,7 +399,7 @@ impl Clipper {
         let sources = popup::sources(&timeline, secs);
         let path = self.clip_path(&sources, &q.suggested, "");
         // First, as the answer may be that there is no recorder any more.
-        self.pending.insert(id, Pending { title: String::new(), tags: vec![clips::INBOX.into()], sources, test: false });
+        self.pending.insert(id, Pending { title: String::new(), tags: vec![clips::INBOX.into()], sources, asked: secs, test: false });
         if !self.send(json!({ "cmd": "save", "id": id, "secs": secs, "path": path })) {
             self.pending.remove(&id);
             self.notify(t::not_saved(t::not_running()), true);
@@ -413,7 +415,7 @@ impl Clipper {
         let tags = parsed.tags.into_iter().map(|t| t.0).collect();
         p.leave();
         if sent && !p.dead {
-            self.pending.insert(p.id, Pending { title: parsed.title, tags, sources, test: false });
+            self.pending.insert(p.id, Pending { title: parsed.title, tags, sources, asked: secs, test: false });
         } else {
             p.finish(t::not_saved(t::not_running()), true);
         }
@@ -431,7 +433,7 @@ impl Clipper {
         self.test = None;
         let path = std::env::temp_dir().join(format!("clipper-test-{}.mp4", std::process::id()));
         if self.send(json!({ "cmd": "mark", "id": id })) && self.send(json!({ "cmd": "save", "id": id, "secs": 5.0, "path": path })) {
-            self.pending.insert(id, Pending { title: String::new(), tags: Vec::new(), sources: Vec::new(), test: true });
+            self.pending.insert(id, Pending { title: String::new(), tags: Vec::new(), sources: Vec::new(), asked: 5.0, test: true });
         } else {
             self.test = Some(Err(t::not_running().into()));
         }
@@ -493,8 +495,11 @@ impl Clipper {
                     let _ = std::fs::remove_file(path);
                     return;
                 }
-                self.finish(id, t::saved(nlu::clock_text(secs), bytes as f64 / 1048576.0), false);
-                let clip = Clip { path, title: p.title, tags: p.tags, sources: p.sources, secs, bytes, time: system::local_time(), ..Clip::default() };
+                // A file that is shorter, as the encoder got stuck or there was less in the buffer, is
+                // not told to be as long as asked for.
+                let asked = Some(p.asked).filter(|asked| secs > asked - 0.5);
+                let clip = Clip { path, title: p.title, tags: p.tags, sources: p.sources, secs, asked, bytes, time: system::local_time(), ..Clip::default() };
+                self.finish(id, t::saved(nlu::clock_text(clip.length()), bytes as f64 / 1048576.0), false);
                 if let Err(e) = config::add_clip(&clip) {
                     self.notify(t::not_listed(e), true);
                 }
@@ -805,6 +810,21 @@ mod tests {
         app.quick.insert(8, Quick { suggested: "Desktop".into(), marked: None });
         app.on_event(Event::Stopped);
         assert!(app.quick.is_empty() && app.toast.is_some_and(|t| t.bad));
+    }
+
+    #[test]
+    fn a_clip_is_not_told_longer_than_it_is() {
+        let mut app = Clipper::new(None, true);
+        app.clips.clear();
+        for (id, (asked, secs, told)) in [(300.0, 301.4, "5:00"), (300.0, 299.98, "5:00"), (300.0, 292.3, "4:52"), (300.0, 40.0, "0:40")].into_iter().enumerate() {
+            let id = id as u64;
+            app.pending.insert(id, Pending { title: String::new(), tags: Vec::new(), sources: Vec::new(), asked, test: false });
+            app.on_event(Event::Saved { id, path: std::env::temp_dir().join("clipper-none.mp4"), secs, bytes: 1 << 20 });
+            let clip = app.clips.last().unwrap();
+            assert_eq!((clip.secs, nlu::clock_text(clip.length()).as_str()), (secs, told));
+            assert!(app.toast.as_ref().is_some_and(|t| !t.bad && t.text.contains(told)));
+        }
+        config::save_clips(&[]).unwrap();
     }
 
     #[test]

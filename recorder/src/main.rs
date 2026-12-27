@@ -12,10 +12,10 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use buffer::{AudioTrack, Packet, Ring, Streams};
+use buffer::{AudioTrack, Moment, Packet, Ring, Streams};
 use ffi::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -366,9 +366,17 @@ struct Shot {
 }
 
 struct Mark {
-    until: i64,
-    packets: Arc<Vec<Packet>>,
+    moment: Moment,
+    since: Instant,
+    /// Nothing more is waited for.
+    whole: bool,
+    /// How many seconds to write and where, once it is whole.
+    save: Option<(f64, PathBuf)>,
 }
+
+/// How long the last pictures of a mark are waited for. The encoder is behind by less than a second,
+/// so after this it is stuck.
+const LATE: Duration = Duration::from_secs(3);
 
 struct Recorder {
     size: (u32, u32),
@@ -538,7 +546,7 @@ impl Recorder {
 
     /// How many seconds before `until` the buffer starts, and what it shows, oldest first.
     fn timeline_until(&self, until: i64) -> (f64, Vec<Value>) {
-        let from = RING.lock().unwrap().as_ref().and_then(Ring::start).unwrap_or(until);
+        let from = RING.lock().unwrap().as_ref().and_then(|r| r.start(until)).unwrap_or(until);
         let ends = self.timeline.iter().skip(1).map(|(at, _)| *at).chain([until]);
         let ago = |at: i64| (until - at) as f64 / 1e6;
         let parts = self.timeline.iter().zip(ends).filter(|(_, end)| *end > from);
@@ -573,20 +581,35 @@ impl Recorder {
         let (secs, timeline) = self.timeline_until(until);
         emit(json!({ "ev": "marked", "id": id, "secs": secs, "timeline": timeline }));
         self.send_shots(id, until);
-        // Frames shown before the mark may still be in the encoder.
-        std::thread::sleep(Duration::from_millis(250));
-        let packets = RING.lock().unwrap().as_ref().map_or(Vec::new(), |r| r.snapshot(until));
-        self.marks.insert(id, Mark { until, packets: Arc::new(packets) });
+        let Some(moment) = RING.lock().unwrap().as_ref().map(|r| Moment::new(r, until)) else { return };
+        self.marks.insert(id, Mark { moment, since: Instant::now(), whole: false, save: None });
+    }
+
+    /// Gives the marks what has left the encoder since, and writes those that waited for it.
+    fn settle(&mut self) {
+        for mark in self.marks.values_mut().filter(|m| !m.whole) {
+            let whole = RING.lock().unwrap().as_ref().is_none_or(|r| mark.moment.take(r));
+            mark.whole = whole || mark.since.elapsed() >= LATE;
+        }
+        let ready: Vec<u64> = self.marks.iter().filter(|(_, m)| m.whole && m.save.is_some()).map(|(id, _)| *id).collect();
+        for id in ready {
+            if let Some(Mark { moment, save: Some((secs, path)), .. }) = self.marks.remove(&id) {
+                self.write(id, moment, secs, path);
+            }
+        }
     }
 
     fn save(&mut self, id: u64, secs: f64, path: PathBuf) {
-        let Some(mark) = self.marks.remove(&id) else {
-            emit(json!({ "ev": "save_failed", "id": id, "error": "the recording of this moment is already dropped" }));
-            return;
-        };
+        match self.marks.get_mut(&id) {
+            Some(mark) => mark.save = Some((secs, path)),
+            None => emit(json!({ "ev": "save_failed", "id": id, "error": "the recording of this moment is already dropped" })),
+        }
+    }
+
+    fn write(&self, id: u64, moment: Moment, secs: f64, path: PathBuf) {
         let streams = self.streams();
         std::thread::spawn(move || {
-            let result = buffer::cut(&mark.packets, mark.until, (secs * 1e6) as i64)
+            let result = buffer::cut(&moment.packets, moment.until, (secs * 1e6) as i64)
                 .ok_or_else(|| "the buffer is empty".to_owned())
                 .and_then(|(packets, seconds)| {
                     if let Some(dir) = path.parent() {
@@ -891,6 +914,7 @@ fn main() {
             Ok(Command::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
+        rec.settle();
         if FAILED.load(Relaxed) {
             emit(json!({ "ev": "fatal", "error": "the encoder stopped" }));
             break;

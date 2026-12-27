@@ -281,9 +281,20 @@ pub fn clock_text(secs: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// `3:05.250`
+pub fn exact_text(secs: f64) -> String {
+    let ms = (secs * 1000.0).round().max(0.0) as u64;
+    format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_lengths_have_milliseconds() {
+        assert_eq!([301.4333, 59.9996, 5.05, 0.0].map(exact_text), ["5:01.433", "1:00.000", "0:05.050", "0:00.000"]);
+    }
 
     #[test]
     fn lengths() {

@@ -63,6 +63,10 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   nothing may block the recorder's main loop for long. It exits when its stdin closes.
 - **The moment of a clip.** A clip ends when the hotkey is pressed, not when it is confirmed: `mark` is sent before
   anything else is done, and `save` or `drop` follows with the same `id`.
+  The encoder is behind the screen, so the recorder keeps a `Moment` and writes the clip once its last pictures are there.
+- **The length of a clip.** A file begins at a keyframe, so it is up to two seconds longer than asked for. The app tells
+  what was asked for (`Clip::length`); only the details of a clip tell `secs`, the length of the file, which everything
+  that works with the file goes by. A file that came out shorter has no `asked`.
 - **Saved data.** `clipper.json` and `clips.jsonl` of older versions must still load. `Config` fills missing fields with
   defaults; `Clip` does not, and a line that cannot be read is dropped from the list, so a new field of `Clip` needs
   `#[serde(default)]`. Both keep in `rest` the fields they do not know and write them back, so that a file

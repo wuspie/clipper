@@ -1038,7 +1038,7 @@ fn picture(ui: &mut Ui<'_>, c: &Clip, picture: Option<&Bitmap>, turn: f32, picke
         if turn >= 1.0 {
             return;
         }
-        let length = nlu::clock_text(c.secs);
+        let length = nlu::clock_text(c.length());
         if picture.is_some() {
             ui.row().fill().items_end().justify_end().p(3).opacity(1.0 - turn).children(|ui| {
                 ui.row().h(16).px(5).items_center().bg(look::BLACK.alpha(0.78)).rounded(5).children(|ui| {
@@ -1059,7 +1059,7 @@ fn details(ui: &mut Ui<'_>, c: &Clip, open: &mut Open) {
     if !c.tags.is_empty() {
         rows.push((t::tags(), format!("#{}", c.tags.join(" #"))));
     }
-    rows.push((t::length(), nlu::clock_text(c.secs)));
+    rows.push((t::length(), nlu::exact_text(c.secs)));
     rows.push((t::size(), t::mb_fine(c.bytes as f64 / 1048576.0)));
     rows.push((t::saved_at(), when(&c.time)));
     rows.push((t::file(), c.path.display().to_string()));
@@ -1127,6 +1127,29 @@ mod tests {
         let c = clip(Path::new(""), "Клатч", &["ace"], &["Desktop", "Lethal Company"], 1.0);
         assert!(matches(&c, "") && matches(&c, "клатч #ace") && matches(&c, "lethal"));
         assert!(!matches(&c, "lethal #fail"));
+    }
+
+    #[test]
+    fn a_clip_is_as_long_as_asked_for_until_unfolded() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        let mut app = Clipper::new(None, true);
+        // The second is of an older version, which did not note what was asked for.
+        app.clips = vec![Clip { asked: Some(300.0), ..clip(Path::new("0.mp4"), "Клатч", &[], &["Minecraft"], 301.4333) }, clip(Path::new("1.mp4"), "Старый", &[], &["Minecraft"], 60.7)];
+        app.panel.page = Page::Clips;
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
+        h.settle();
+        assert!(h.find(Role::Label, "5:00").is_some() && h.find(Role::Label, "1:01").is_some());
+        assert!(h.find(Role::Label, "5:01").is_none() && h.find(Role::Label, "5:01.433").is_none());
+        let row = h.get(Role::Label, "Клатч").rect();
+        h.click_at((row.x + 300.0, row.y + 5.0));
+        h.settle();
+        assert!(h.find(Role::Label, "5:01.433").is_some());
     }
 
     #[test]
@@ -1270,7 +1293,7 @@ mod tests {
         let at = (row.x + 200.0, row.y + 5.0);
         assert!(h.find(Role::Label, "0.mp4").is_none());
         h.click_at(at);
-        for text in ["0:30", "0.mp4", "Другой"] {
+        for text in ["0:30.000", "0.mp4", "Другой"] {
             assert!(h.find(Role::Label, text).is_some(), "{text}");
         }
         // What is in the row does its own.

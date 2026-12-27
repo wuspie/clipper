@@ -364,7 +364,7 @@ fn replace(movie: &Movie, clip: &Clip, from: f64, to: f64, recycle: impl Fn(&Pat
 fn cut(movie: &Movie, clip: &Clip, from: f64, to: f64, path: PathBuf) -> Result<Clip, String> {
     let (secs, bytes) = movie.cut(from, to, &path)?;
     // What is known of moments of the whole clip does not fit its part.
-    Ok(Clip { path, secs, bytes, rest: Default::default(), ..clip.clone() })
+    Ok(Clip { path, secs, asked: None, bytes, rest: Default::default(), ..clip.clone() })
 }
 
 impl Clipper {
@@ -492,7 +492,7 @@ pub mod tests {
         crate::mp4::tests::sample_file(&path, 20);
         let whole = std::fs::read(&path).unwrap();
         let mut app = Clipper::new(None, true);
-        app.clips = vec![Clip { path: path.clone(), title: "Клатч".into(), tags: vec!["ace".into()], sources: vec!["Minecraft".into()], secs: 20.0, bytes: 1, time: "2026-12-25 22-30-15".into(), rest: [("events".to_owned(), "x".into())].into_iter().collect(), ..Clip::default() }];
+        app.clips = vec![Clip { path: path.clone(), title: "Клатч".into(), tags: vec!["ace".into()], sources: vec!["Minecraft".into()], secs: 20.0, asked: Some(19.0), bytes: 1, time: "2026-12-25 22-30-15".into(), rest: [("events".to_owned(), "x".into())].into_iter().collect() }];
         app.panel.page = Page::Clips;
         let mut h = Harness::with(Setup::new().size(760.0, 720.0), Host(app));
         h.click(Role::Button, "Действия с клипом");
@@ -555,6 +555,7 @@ pub mod tests {
         h.click(Role::Button, "Сохранить копию");
         wait(&mut h, |a| a.clips.len() == 2);
         let c = &h.app.0.clips[1];
+        assert_eq!(c.asked, None);
         assert_eq!((c.path.clone(), c.secs, c.title.as_str(), &c.tags), (dir.join("2026-12-25 22-30-15 Клатч (2).mp4"), 8.0, "Клатч", &vec!["ace".to_owned()]));
         assert!(c.rest.is_empty());
         assert_eq!(c.bytes, std::fs::metadata(&c.path).unwrap().len());

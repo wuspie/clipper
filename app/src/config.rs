@@ -133,13 +133,25 @@ pub struct Clip {
     pub tags: Vec<String>,
     /// Everything recorded in it, oldest first.
     pub sources: Vec<String>,
+    /// Of the file, which begins at the keyframe before the start that was asked for.
     pub secs: f64,
+    /// How much was asked for when it was saved. Clips of older versions and trimmed ones have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<f64>,
     pub bytes: u64,
     /// Local time, as `2026-12-25 22-30-15`.
     pub time: String,
     /// What other versions noted, which is written back as it is.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
+}
+
+impl Clip {
+    /// The length to tell it by. The file is a little longer than what was asked for, which only its
+    /// details tell.
+    pub fn length(&self) -> f64 {
+        self.asked.unwrap_or(self.secs)
+    }
 }
 
 pub fn load_clips() -> Vec<Clip> {
@@ -222,6 +234,16 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"hotkey":"f8"}"#).unwrap();
         assert_eq!((c.hotkey.as_str(), c.buffer_secs), ("f8", 300));
         assert_eq!(c.quick_hotkey, "ctrl-f8");
+    }
+
+    #[test]
+    fn a_clip_is_told_by_what_was_asked_for() {
+        let old = r#"{"path":"a.mp4","title":"","tags":[],"sources":[],"secs":31.4,"bytes":1,"time":""}"#;
+        let mut c: Clip = serde_json::from_str(old).unwrap();
+        assert_eq!((c.asked, c.length()), (None, 31.4));
+        c.asked = Some(30.0);
+        let c: Clip = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!((c.secs, c.length()), (31.4, 30.0));
     }
 
     #[test]
