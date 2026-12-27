@@ -776,6 +776,15 @@ mod tests {
                 if let Screen::Panel(app) = &mut screen {
                     app.rest();
                 }
+                if let Screen::Panel(app) = &mut screen {
+                    app.library.in_bin = true;
+                    let binned = app.clips.iter().map(|c| crate::bin::tests::example(&c.path)).collect();
+                    app.library.binned = std::sync::Arc::new(std::sync::Mutex::new(Some(binned)));
+                }
+                draw("bin", (760.0, 720.0), &mut screen);
+                if let Screen::Panel(app) = &mut screen {
+                    app.rest();
+                }
                 // Its menu, the tags in that, and the dialog.
                 let mut target = cpui::Offscreen::with_fonts(760.0, 720.0, 1.5, &look::fonts()).unwrap();
                 let mut ctx = cpui::Context::new(look::theme());

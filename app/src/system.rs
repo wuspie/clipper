@@ -2,12 +2,13 @@
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{POINT, RECT};
+use windows_sys::Win32::Foundation::{FILETIME, POINT, RECT, SYSTEMTIME};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -49,6 +50,11 @@ pub fn free_bytes(path: &Path) -> Option<u64> {
 pub fn open(path: &Path, verb: &str, args: &str) -> bool {
     let (path, verb, args) = (wide(&path.to_string_lossy()), wide(verb), wide(args));
     unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), path.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL) as isize > 32 }
+}
+
+/// Shows the recycle bin of Windows.
+pub fn open_bin() {
+    let _ = std::process::Command::new("explorer.exe").arg("shell:RecycleBinFolder").spawn();
 }
 
 pub fn show_in_folder(path: &Path) {
@@ -160,7 +166,21 @@ pub fn local_time() -> String {
     unsafe {
         let mut t = std::mem::zeroed();
         GetLocalTime(&mut t);
-        format!("{}-{:02}-{:02} {:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+        written(&t)
+    }
+}
+
+fn written(t: &SYSTEMTIME) -> String {
+    format!("{}-{:02}-{:02} {:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+/// The local time of a moment as files have it, written as that of clips.
+pub fn file_time(at: u64) -> String {
+    let at = FILETIME { dwLowDateTime: at as u32, dwHighDateTime: (at >> 32) as u32 };
+    unsafe {
+        let (mut world, mut local) = (std::mem::zeroed(), std::mem::zeroed());
+        let known = FileTimeToSystemTime(&at, &mut world) != 0 && SystemTimeToTzSpecificLocalTime(null(), &world, &mut local) != 0;
+        if known { written(&local) } else { String::new() }
     }
 }
 
@@ -168,6 +188,12 @@ pub fn local_time() -> String {
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, PostMessageW, WM_CLOSE, WS_POPUP};
+
+    #[test]
+    fn times_of_files_are_written() {
+        // At noon the day is the same nearly everywhere.
+        assert!(file_time(133_485_408_000_000_000).starts_with("2024-01-01 "), "{}", file_time(133_485_408_000_000_000));
+    }
 
     #[test]
     fn a_window_told_to_close_is_gone() {

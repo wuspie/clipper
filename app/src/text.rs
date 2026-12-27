@@ -273,6 +273,13 @@ texts! {
     copy_file: "Copy file", "Копировать файл", "Copiar archivo", "Copiar arquivo", "Datei kopieren";
     rename: "Rename…", "Переименовать…", "Renombrar…", "Renomear…", "Umbenennen…";
     trim: "Trim…", "Обрезать…", "Recortar…", "Cortar…", "Kürzen…";
+    bin: "Recycle Bin", "Корзина", "Papelera", "Lixeira", "Papierkorb";
+    bin_back: "Back to the clips", "Назад к клипам", "Volver a los clips", "Voltar aos clipes", "Zurück zu den Clips";
+    bin_windows: "Open in Windows", "Открыть в Windows", "Abrir en Windows", "Abrir no Windows", "In Windows öffnen";
+    bin_empty: "No clips in the Recycle Bin", "В корзине нет клипов", "No hay clips en la papelera", "Não há clipes na Lixeira", "Keine Clips im Papierkorb";
+    bin_about: "Clips you delete wait here until the Recycle Bin of Windows is emptied", "Удалённые клипы лежат здесь, пока не очищена корзина Windows", "Los clips borrados esperan aquí hasta que se vacíe la papelera de Windows", "Os clipes apagados ficam aqui até a Lixeira do Windows ser esvaziada", "Gelöschte Clips bleiben hier, bis der Papierkorb von Windows geleert wird";
+    deleted_at(when): "deleted {when}", "удалён {when}", "borrado {when}", "apagado {when}", "gelöscht {when}";
+    not_restored(e): "The clip is not restored: {e}", "Клип не восстановлен: {e}", "El clip no se restauró: {e}", "O clipe não foi restaurado: {e}", "Der Clip wurde nicht wiederhergestellt: {e}";
     pick: "Select", "Выделить", "Seleccionar", "Selecionar", "Auswählen";
     picked: "Selected", "Выделен", "Seleccionado", "Selecionado", "Ausgewählt";
     picked_clips(clips, size): "Selected: {clips} · {size}", "Выделено: {clips} · {size}", "Seleccionado: {clips} · {size}", "Selecionado: {clips} · {size}", "Ausgewählt: {clips} · {size}";

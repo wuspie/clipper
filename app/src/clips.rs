@@ -15,6 +15,7 @@ use crate::look::{self, DIM, LINE, RAISED, SOFT, SURFACE, WHITE};
 use crate::panel::{Page, field};
 use crate::text as t;
 use crate::trim::Trim;
+use crate::bin::{self, Binned};
 use crate::{film, nlu, system};
 
 /// The tag of clips saved at once, which wait for a name or another tag. The same in every
@@ -43,6 +44,9 @@ pub struct Library {
     /// A look at the files, or the removal of one, is going on.
     busy: Arc<AtomicBool>,
     looked: Option<Instant>,
+    /// Whether the clips in the recycle bin are shown instead, and those found there.
+    pub in_bin: bool,
+    pub binned: Arc<Mutex<Option<Vec<Binned>>>>,
     /// The clip being renamed, and the tag.
     clip: Option<(PathBuf, Typing)>,
     tag: Option<(String, Typing)>,
@@ -448,9 +452,14 @@ impl Clipper {
             let (missing, moves, busy) = (l.missing.clone(), l.moved.clone(), l.busy.clone());
             let clips: Vec<(PathBuf, u64)> = self.clips.iter().map(|c| (c.path.clone(), c.bytes)).collect();
             let folder = self.config.lock().unwrap().folder.clone();
+            let binned = l.in_bin.then(|| l.binned.clone());
             std::thread::spawn(move || {
                 *moves.lock().unwrap() = moved(&clips, &folder);
-                let found = clips.into_iter().map(|c| c.0).filter(|p| gone(p)).collect();
+                let found: HashSet<PathBuf> = clips.into_iter().map(|c| c.0).filter(|p| gone(p)).collect();
+                if let Some(binned) = binned {
+                    let paths: Vec<PathBuf> = found.iter().cloned().collect();
+                    *binned.lock().unwrap() = Some(bin::look(&paths));
+                }
                 *missing.lock().unwrap() = found;
                 busy.store(false, Ordering::Release);
             });
@@ -501,6 +510,7 @@ impl Clipper {
     pub fn rest(&mut self) {
         self.library.open.clear();
         self.library.unpick();
+        self.library.in_bin = false;
     }
 
     /// Whether Ctrl and Shift are held.
@@ -701,8 +711,90 @@ impl Clipper {
         self.change(|clips| (clips[i].path, clips[i].title, clips[i].tags) = (path, title, tags));
     }
 
+    fn open_bin(&mut self) {
+        self.rest();
+        let l = &mut self.library;
+        (l.in_bin, l.looked) = (true, None);
+        *l.binned.lock().unwrap() = None;
+    }
+
+    /// Puts a clip back where it was, on another thread as a disk may be asleep.
+    fn restore(&mut self, ui: &mut Ui<'_>, b: Binned) {
+        let l = &mut self.library;
+        l.looked = None;
+        let (missing, binned, trouble, waker) = (l.missing.clone(), l.binned.clone(), l.trouble.clone(), ui.waker());
+        std::thread::spawn(move || {
+            match bin::restore(&b) {
+                Ok(()) => {
+                    missing.lock().unwrap().remove(&b.from);
+                    if let Some(all) = binned.lock().unwrap().as_mut() {
+                        all.retain(|o| *o != b);
+                    }
+                }
+                Err(e) => *trouble.lock().unwrap() = Some(t::not_restored(e)),
+            }
+            waker.wake();
+        });
+    }
+
+    /// The clips in the recycle bin.
+    fn bin_ui(&mut self, ui: &mut Ui<'_>) {
+        let found = self.library.binned.lock().unwrap().clone();
+        let shown: Vec<(&Binned, &Clip)> = found.iter().flatten().filter_map(|b| Some((b, self.clips.iter().find(|c| c.path == b.from)?))).collect();
+        let (mut back, mut chosen) = (false, None);
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            back = ui.button(t::bin_back()).icon(IconName::ArrowLeft).icon_only().ghost().tooltip(t::bin_back()).clicked();
+            ui.text(t::bin()).text_size(15).font_semibold();
+            let bytes = shown.iter().map(|s| s.1.bytes).sum();
+            let sum = if shown.is_empty() { String::new() } else { format!("{} · {}", clips_text(shown.len()), size_text(bytes)) };
+            ui.text(sum).muted().w_fill().truncate();
+            if ui.button(t::bin_windows()).icon(IconName::Trash).clicked() {
+                system::open_bin();
+            }
+        });
+        if shown.is_empty() {
+            // Not before it was looked at.
+            if found.is_some() {
+                ui.empty(t::bin_empty()).description(t::bin_about()).icon(IconName::Trash);
+            }
+        } else {
+            let faces = &mut self.library.faces;
+            ui.list(shown.len()).estimated_row_height(ROW).fill().row_key(|i| shown[i].0.from.clone()).show(|ui, i| {
+                let (b, c) = shown[i];
+                let face = faces.entry(c.path.clone()).or_insert_with(|| film::load_face(&c.path));
+                ui.row().w_fill().h(ROW).px(8).gap(12).items_center().children(|ui| {
+                    ui.column().w_fill().ml(SMALL.0 + 12.0).gap(2).children(|ui| {
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text(if c.title.is_empty() { game(c) } else { &c.title }).text_size(16).font_semibold().truncate();
+                            for tag in c.tags.iter().take(3) {
+                                ui.key(tag, |ui| _ = look::chip(ui, &format!("#{tag}"), false));
+                            }
+                        });
+                        let about = format!("{} · {}", t::mb_fine(c.bytes as f64 / 1048576.0), t::deleted_at(when(&system::file_time(b.at))));
+                        ui.text(about).text_sm().muted().truncate();
+                    });
+                    picture(ui, c, face.as_ref(), 0.0, false);
+                    if ui.button(t::restore()).clicked() {
+                        chosen = Some(b.clone());
+                    }
+                });
+            });
+        }
+        if let Some(b) = chosen {
+            self.restore(ui, b);
+        }
+        if back || ui.take_key(Key::Escape) {
+            self.library.in_bin = false;
+            ui.request_repaint();
+        }
+    }
+
     pub fn clips_ui(&mut self, ui: &mut Ui<'_>) {
         self.look_for_files(ui);
+        if self.library.in_bin {
+            return self.bin_ui(ui);
+        }
+        let mut bin = false;
         ui.row().w_fill().gap(8).children(|ui| {
             let query = &mut self.library.query;
             field(ui, &mut query.text, &mut query.selection, t::search_hint(), Some(IconName::Search), false);
@@ -711,7 +803,12 @@ impl Clipper {
                 let _ = std::fs::create_dir_all(&folder);
                 system::open(&folder, "open", "");
             }
+            bin = ui.button(t::bin()).icon(IconName::Trash).icon_only().tooltip(t::bin()).clicked();
         });
+        if bin {
+            self.open_bin();
+            ui.request_repaint();
+        }
         let known = self.known_tags();
         let missing = self.library.missing.lock().unwrap().clone();
         let query = &self.library.query.text;
@@ -1221,12 +1318,52 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Leaves a file in the recycle bin.
+    #[test]
+    fn the_bin_is_shown() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        let mut app = Clipper::new(None, true);
+        let path = Path::new(r"Q:\Игра\a.mp4");
+        app.clips = vec![clip(path, "Клатч", &["ace"], &["Roblox"], 30.0), clip(Path::new("b.mp4"), "Другой", &[], &["Roblox"], 30.0)];
+        app.panel.page = Page::Clips;
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
+        // Nothing is looked for meanwhile: what is found is put here.
+        h.app.0.library.busy.store(true, Ordering::Release);
+        h.click(Role::Button, "Корзина");
+        h.frame();
+        assert!(h.app.0.library.in_bin && h.find(Role::Label, "В корзине нет клипов").is_none());
+        *h.app.0.library.binned.lock().unwrap() = Some(vec![bin::tests::example(path)]);
+        h.frame();
+        assert!(h.find(Role::Label, "Клатч").is_some() && h.find(Role::Label, "Другой").is_none());
+        assert!(h.find(Role::Label, "1 клип · 1 МБ").is_some());
+        *h.app.0.library.binned.lock().unwrap() = Some(Vec::new());
+        h.frame();
+        assert!(h.find(Role::Label, "В корзине нет клипов").is_some());
+        h.key(Key::Escape);
+        h.frame();
+        assert!(h.find(Role::Label, "Другой").is_some());
+    }
+
+    /// Puts a file into the recycle bin of Windows and takes it back out.
     #[test]
     #[ignore]
     fn files_are_recycled() {
-        let path = std::env::temp_dir().join("clipper-test.mp4");
+        // Written in full, as Windows notes it.
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let path = Path::new(dir.to_str().unwrap().trim_start_matches(r"\\?\")).join(format!("clipper-test-{}.mp4", std::process::id()));
         std::fs::write(&path, "x").unwrap();
         assert!(system::recycle(&path) && gone(&path));
+        let found = bin::look(&[path.clone()]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(system::file_time(found[0].at)[..13], system::local_time()[..13]);
+        bin::restore(&found[0]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x");
+        assert!(bin::look(&[path.clone()]).is_empty());
+        std::fs::remove_file(&path).unwrap();
     }
 }

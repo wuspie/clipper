@@ -1,6 +1,7 @@
 //! Clipper records the screen or the game in front all the time, and keeps the last minutes of it
 //! when asked. It lives in the tray; the recording itself is a process of its own.
 #![windows_subsystem = "windows"]
+mod bin;
 mod clips;
 mod config;
 mod detect;

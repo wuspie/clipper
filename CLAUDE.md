@@ -24,7 +24,7 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   - `real_frames` decodes pictures of the clip in `CLIP` and draws the trim dialog with them into the folder `OUT`. It
     needs `clipper-rec.exe` and the DLLs of OBS in `target/debug/deps/engine/bin/64bit`.
   - `tray_right_click` puts an icon in the tray for a moment and checks that its right click still reaches Clipper.
-  - `files_are_recycled` leaves a file in the recycle bin.
+  - `files_are_recycled` puts a file into the recycle bin and takes it back out.
 - What a user can notice (a key, a setting, what the save window understands) is updated in `README.md` in the same
   step if it tells of it.
 - Commit only when the user asks, and only what builds and passes the tests; one step is one commit. Push only when the
@@ -109,6 +109,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `app/src/menu.rs`: the menu of the icon in the tray, and taking its right click over from CPUI.
 - `app/src/panel.rs`: the main window: its pages, the Doctor page and the settings.
 - `app/src/clips.rs`: the clips and statistics pages, and what is done with clips and tags.
+- `app/src/bin.rs`: finding files in the recycle bin of Windows and putting them back.
 - `app/src/trim.rs`: the dialog that trims a saved clip into a new one.
 - `app/src/mp4.rs`: cutting an MP4 file at keyframes without encoding it again.
 - `app/src/frames.rs`: pictures out of a saved clip, asked of a process of `clipper-rec.exe`.
