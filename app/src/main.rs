@@ -54,6 +54,8 @@ enum Message {
     Seen(Seen),
     /// How trimming the clip at this path went, and the new clip.
     Trimmed(PathBuf, Result<trim::Trimmed, String>),
+    /// The face of the clip at this path is made, or cannot be.
+    Faced(PathBuf),
     /// How the copy for Discord of this number goes.
     Shrunk(u64, shrink::Report),
     Update(update::State),
@@ -71,7 +73,6 @@ struct Pending {
     title: String,
     tags: Vec<String>,
     sources: Vec<String>,
-    face: Option<Vec<u8>>,
     /// Made by the Doctor to look at, not to keep.
     test: bool,
 }
@@ -91,6 +92,8 @@ pub struct Clipper {
     sender: Option<Sender<Message>>,
     /// For work begun later.
     post: Sender<Message>,
+    /// To be woken by threads that are started without a window.
+    waker: Option<cpui::Waker>,
     recorder: Option<Recorder>,
     instance: Option<SingleInstance>,
     shortcuts: Option<GlobalShortcuts>,
@@ -161,6 +164,7 @@ impl Clipper {
             config: Arc::new(Mutex::new(config)),
             messages,
             post: sender.clone(),
+            waker: None,
             sender: Some(sender),
             recorder: None,
             instance,
@@ -387,13 +391,13 @@ impl Clipper {
     }
 
     /// The recorder has told all about the moment `id`: what is left is to write it.
-    fn write_quick(&mut self, id: u64, frames: &[film::Frame]) {
+    fn write_quick(&mut self, id: u64) {
         let Some(q) = self.quick.remove(&id) else { return };
         let (secs, timeline) = q.marked.unwrap_or((self.config().buffer_secs.into(), Vec::new()));
         let sources = popup::sources(&timeline, secs);
         let path = self.clip_path(&sources, &q.suggested, "");
         // First, as the answer may be that there is no recorder any more.
-        self.pending.insert(id, Pending { title: String::new(), tags: vec![clips::INBOX.into()], sources, face: film::face(frames, secs), test: false });
+        self.pending.insert(id, Pending { title: String::new(), tags: vec![clips::INBOX.into()], sources, test: false });
         if !self.send(json!({ "cmd": "save", "id": id, "secs": secs, "path": path })) {
             self.pending.remove(&id);
             self.notify(t::not_saved(t::not_running()), true);
@@ -409,7 +413,7 @@ impl Clipper {
         let tags = parsed.tags.into_iter().map(|t| t.0).collect();
         p.leave();
         if sent && !p.dead {
-            self.pending.insert(p.id, Pending { title: parsed.title, tags, sources, face: p.face(secs), test: false });
+            self.pending.insert(p.id, Pending { title: parsed.title, tags, sources, test: false });
         } else {
             p.finish(t::not_saved(t::not_running()), true);
         }
@@ -427,7 +431,7 @@ impl Clipper {
         self.test = None;
         let path = std::env::temp_dir().join(format!("clipper-test-{}.mp4", std::process::id()));
         if self.send(json!({ "cmd": "mark", "id": id })) && self.send(json!({ "cmd": "save", "id": id, "secs": 5.0, "path": path })) {
-            self.pending.insert(id, Pending { title: String::new(), tags: Vec::new(), sources: Vec::new(), face: None, test: true });
+            self.pending.insert(id, Pending { title: String::new(), tags: Vec::new(), sources: Vec::new(), test: true });
         } else {
             self.test = Some(Err(t::not_running().into()));
         }
@@ -475,7 +479,7 @@ impl Clipper {
                 match self.popup.as_mut().filter(|p| p.id == id) {
                     Some(p) => p.set_frames(frames),
                     // They come last of what is told of a moment.
-                    None => self.write_quick(id, &frames),
+                    None => self.write_quick(id),
                 }
             }
             Event::Saved { id, path, secs, bytes } => {
@@ -490,14 +494,11 @@ impl Clipper {
                     return;
                 }
                 self.finish(id, t::saved(nlu::clock_text(secs), bytes as f64 / 1048576.0), false);
-                if let Some(face) = &p.face {
-                    // Only a picture for the list.
-                    let _ = film::save_face(&path, face);
-                }
                 let clip = Clip { path, title: p.title, tags: p.tags, sources: p.sources, secs, bytes, time: system::local_time(), ..Clip::default() };
                 if let Err(e) = config::add_clip(&clip) {
                     self.notify(t::not_listed(e), true);
                 }
+                self.new_face(&clip.path, clip.secs);
                 self.clips.push(clip);
             }
             Event::SaveFailed { id, error } => {
@@ -644,6 +645,7 @@ impl App for Clipper {
 
     fn update(&mut self, app: &mut AppControl<'_>) {
         if let Some(sender) = self.sender.take() {
+            self.waker = Some(app.waker());
             let (waker, tx) = (app.waker(), sender.clone());
             let report = move |e| {
                 let _ = tx.send(Message::Recorder(e));
@@ -725,6 +727,7 @@ impl App for Clipper {
                 Message::Recorder(e) => self.on_event(e),
                 Message::Seen(s) => self.on_seen(s),
                 Message::Trimmed(from, result) => self.on_trimmed(&from, result),
+                Message::Faced(path) => self.on_faced(&path),
                 Message::Shrunk(id, report) => self.on_shrunk(id, report),
                 Message::Update(state) => self.update = state,
             }

@@ -193,11 +193,6 @@ impl Popup {
         self.frames = frames;
     }
 
-    /// The picture to know the clip by.
-    pub fn face(&self, secs: f64) -> Option<Vec<u8>> {
-        film::face(&self.frames, secs)
-    }
-
     /// Turns the window into a note: the clip is being saved.
     pub fn leave(&mut self) {
         self.grabs = 0;

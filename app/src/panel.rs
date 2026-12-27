@@ -692,8 +692,6 @@ mod tests {
         p.marked = Some((300.0, timeline.clone()));
         p.tags = vec!["смешное".into()];
         let frames: Vec<film::Frame> = (0..26).map(|i| film::tests::scene(f64::from(i) * 12.0)).collect();
-        let face = p.face(30.0);
-        assert!(face.is_none());
         p.set_frames(frames.clone());
         // The light on what was understood, from the moment it is typed.
         let mut target = cpui::Offscreen::with_fonts(p.size().0, p.size().1, 1.5, &look::fonts()).unwrap().transparent(true);
@@ -763,7 +761,7 @@ mod tests {
             // Two with a picture, one without.
             for (i, c) in app.clips.iter_mut().enumerate() {
                 c.path = PathBuf::from(format!("2026-12-25 22-30-15 The last one of the team against four {i}.mp4"));
-                let face = film::face(&frames[i * 5..], 90.0).and_then(|g| film::face_bitmap(&g)).filter(|_| i > 0);
+                let face = film::large(&frames, i * 5).filter(|_| i > 0);
                 app.library.faces.insert(c.path.clone(), face);
             }
         }

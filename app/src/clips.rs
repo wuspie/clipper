@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use cpui::{Align, Bitmap, IconName, Key, Motion, Rect, Response, Sizing, Style, Ui};
 
-use crate::Clipper;
+use crate::{Clipper, Message};
 use crate::config::{self, Clip};
-use crate::frames::Reader;
+use crate::frames::Making;
 use crate::glow::Selection;
 use crate::look::{self, DIM, LINE, RAISED, SOFT, SURFACE, WHITE};
 use crate::panel::{Page, field};
@@ -62,15 +62,14 @@ pub struct Library {
     held: (bool, bool),
     /// The clip that is unfolded, and those that are still folding.
     open: Vec<Open>,
+    /// Faces on their way out of the files.
+    making: Vec<Making>,
     /// The clip being trimmed.
     pub trim: Option<Trim>,
 }
 
-/// The picture of a clip that is unfolded, and how many times finer it is decoded.
+/// The picture of a clip that is unfolded.
 const LARGE: (f32, f32) = (336.0, 189.0);
-const FINE: f32 = 1.5;
-/// How long the file stays open with nothing asked of it: open, it cannot be renamed or removed.
-const IDLE: Duration = Duration::from_secs(2);
 
 /// A clip that shows all that is known of it.
 struct Open {
@@ -80,40 +79,7 @@ struct Open {
     /// How far it is unfolded, from 0 to 1, and how high its details are.
     turn: f32,
     tall: f32,
-    /// Only while pictures are asked for.
-    reader: Option<Reader>,
-    /// The picture was asked for.
-    asked: bool,
-    /// When its picture came.
-    came: Option<Instant>,
     large: Option<Bitmap>,
-}
-
-impl Open {
-    fn new(path: PathBuf) -> Open {
-        Open { path, stays: true, turn: 0.0, tall: 0.0, reader: None, asked: false, came: None, large: None }
-    }
-
-    /// Asks for the picture that should be there now, and takes it once it has come.
-    fn look(&mut self, ui: &mut Ui<'_>, secs: f64) {
-        if !self.asked {
-            self.asked = true;
-            let (path, waker) = (&self.path, ui.waker());
-            let size = ((LARGE.0 * FINE) as usize, (LARGE.1 * FINE) as usize);
-            let mut reader = Reader::start(path, size, move || waker.wake());
-            // A moment before the end, which is what it was saved for.
-            reader.show((secs - 4.0).max(0.0));
-            self.reader = Some(reader);
-        }
-        let Some(reader) = &self.reader else { return };
-        if let Some((size, grey)) = reader.take_large() {
-            self.large = film::picture(&[], size, &grey);
-            self.came = Some(Instant::now());
-        }
-        if reader.failed() || self.came.is_some_and(|t| t.elapsed() > IDLE) {
-            self.reader = None;
-        }
-    }
 }
 
 /// Something chosen in the list or a menu.
@@ -447,6 +413,11 @@ impl Library {
         self.open.clear();
     }
 
+    /// The face being made out of the file at `path`, to be closed before that is renamed or removed.
+    pub fn release(&mut self, path: &Path) -> Option<Making> {
+        self.making.iter().position(|m| m.clip == path).map(|i| self.making.swap_remove(i))
+    }
+
     fn unpick(&mut self) {
         self.picked.clear();
         self.anchor = None;
@@ -534,11 +505,39 @@ impl Clipper {
         });
     }
 
-    /// Closes the file of the clip that is unfolded.
-    fn let_go(&mut self) {
-        for reader in self.library.open.iter_mut().filter_map(|o| o.reader.take()) {
-            reader.close();
+    /// Makes the face of the clip at `path`, on another thread.
+    fn make_face(&mut self, path: &Path, secs: f64) {
+        if self.library.making.iter().any(|m| m.clip == path) {
+            return;
         }
+        let (post, waker, clip) = (self.post.clone(), self.waker.clone(), path.to_owned());
+        self.library.making.push(Making::start(path, secs, move || {
+            let _ = post.send(Message::Faced(clip));
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }));
+    }
+
+    /// For a clip that is new at `path`, whatever was there before.
+    pub fn new_face(&mut self, path: &Path, secs: f64) {
+        film::drop_face(path);
+        self.library.faces.remove(path);
+        self.make_face(path, secs);
+    }
+
+    pub fn on_faced(&mut self, path: &Path) {
+        let l = &mut self.library;
+        l.release(path);
+        l.faces.remove(path);
+        if let Some(open) = l.open.iter_mut().find(|o| o.path == path) {
+            open.large = film::load_large(path);
+        }
+    }
+
+    /// Closes the file of a clip, and tells whether its face was being made.
+    fn let_go(&mut self, path: &Path) -> bool {
+        self.library.release(path).map(Making::close).is_some()
     }
 
     /// Folds the clips and selects none: their page is not looked at.
@@ -566,7 +565,13 @@ impl Clipper {
                     o.stays = !o.stays && o.path == path;
                 }
                 if !known {
-                    open.push(Open::new(path));
+                    let large = film::load_large(&path);
+                    if large.is_none()
+                        && let Some(secs) = self.clips.iter().find(|c| c.path == path).map(|c| c.secs)
+                    {
+                        self.make_face(&path, secs);
+                    }
+                    self.library.open.push(Open { path, stays: true, turn: 0.0, tall: 0.0, large });
                 }
                 ui.request_repaint();
             }
@@ -605,13 +610,14 @@ impl Clipper {
                 ui.open_dialog("tags");
             }
             Act::Delete(paths) => {
-                self.let_go();
+                let making: Vec<Making> = paths.iter().filter_map(|p| self.library.release(p)).collect();
                 paths.iter().for_each(|p| _ = self.library.picked.remove(p));
                 let l = &mut self.library;
                 l.looked = None;
                 let (missing, trouble) = (l.missing.clone(), l.trouble.clone());
                 let waker = ui.waker();
                 std::thread::spawn(move || {
+                    making.into_iter().for_each(Making::close);
                     for path in paths {
                         if system::recycle(&path) || gone(&path) {
                             missing.lock().unwrap().insert(path);
@@ -735,13 +741,17 @@ impl Clipper {
         }
         let mut path = self.clips[i].path.clone();
         if title != self.clips[i].title {
-            self.let_go();
-            match rename(&self.clips[i], &title) {
-                Ok(new) => path = new,
-                Err(e) => {
-                    self.panel.error = Some(t::not_renamed(e));
-                    return;
-                }
+            let making = self.let_go(&path);
+            let renamed = rename(&self.clips[i], &title);
+            if let Ok(new) = &renamed {
+                path = new.clone();
+            }
+            if making {
+                self.make_face(&path, self.clips[i].secs);
+            }
+            if let Err(e) = renamed {
+                self.panel.error = Some(t::not_renamed(e));
+                return;
             }
             self.library.faces.remove(&self.clips[i].path);
             if let Some(open) = self.library.open.iter_mut().find(|o| o.path == self.clips[i].path) {
@@ -877,10 +887,6 @@ impl Clipper {
                 let target = if open.as_ref().is_some_and(|o| o.stays) { 1.0 } else { 0.0 };
                 let turn = ui.animate_with("unfold", target, Motion::new(0.26).cubic_bezier(0.2, 0.0, 0.0, 1.0));
                 let (_, chosen) = ui.column().w_fill().bg(SURFACE.alpha(turn)).rounded(14).children(|ui| {
-                    let mut open = open;
-                    if let Some(open) = open.as_mut().filter(|o| o.stays) {
-                        open.look(ui, c.secs);
-                    }
                     let large = open.as_ref().and_then(|o| o.large.as_ref());
                     let together = if picked.iter().any(|p| p.path == c.path) { &picked[..] } else { &[] };
                     let chosen = clip_row(ui, c, large.or(face.as_ref()), turn, &known, together, shrinking);

@@ -9,7 +9,7 @@ use cpui::{Bitmap, CursorIcon, IconName, Key, Path as Line, Rect, Sizing, Stroke
 
 use crate::config::{self, Clip};
 use crate::film::{self, Frame};
-use crate::frames::{Reader, Source};
+use crate::frames::{Making, Reader};
 use crate::glow::Selection;
 use crate::look::{self, BLACK, HANDLE, RAISED, SOFT, WHITE};
 use crate::mp4::Movie;
@@ -353,11 +353,9 @@ fn replace(movie: &Movie, clip: &Clip, from: f64, to: f64, recycle: impl Fn(&Pat
     });
     if let Err(e) = swapped {
         let _ = std::fs::remove_file(&part.path);
-        film::drop_face(&part.path);
         return Err(format!("{e} {}", t::maybe_open()));
     }
     film::move_face(&clip.path, &old);
-    film::move_face(&part.path, &clip.path);
     let recycled = recycle(&old);
     Ok(Trimmed { clip: Clip { path: clip.path.clone(), ..part }, old: Some((old, recycled)) })
 }
@@ -365,13 +363,6 @@ fn replace(movie: &Movie, clip: &Clip, from: f64, to: f64, recycle: impl Fn(&Pat
 /// Makes the part of `clip` a clip with a file of its own at `path`.
 fn cut(movie: &Movie, clip: &Clip, from: f64, to: f64, path: PathBuf) -> Result<Clip, String> {
     let (secs, bytes) = movie.cut(from, to, &path)?;
-    // Out of a few of its last moments. Only a picture for the list, which may as well be the old one.
-    let moments = [1.0, 4.0, 7.0, 10.0, 13.0].into_iter().filter(|ago| *ago <= secs);
-    let frames: Vec<Frame> = Source::start(&path).map(|mut s| moments.map_while(|ago| s.frame(secs - ago, secs)).collect()).unwrap_or_default();
-    match film::face(&frames, secs) {
-        Some(face) => drop(film::save_face(&path, &face)),
-        None => film::copy_face(&clip.path, &path),
-    }
     // What is known of moments of the whole clip does not fit its part.
     Ok(Clip { path, secs, bytes, rest: Default::default(), ..clip.clone() })
 }
@@ -399,15 +390,18 @@ impl Clipper {
         if let (Some(in_place), Some(clip), Some(movie)) = (save, clip, &trim.movie) {
             (trim.working, trim.error) = (true, None);
             let reader = in_place.then(|| std::mem::replace(&mut trim.reader, Reader::closed()));
+            let mut making = None;
             if in_place {
                 trim.let_go = true;
                 self.library.fold();
+                making = self.library.release(&clip.path);
             }
             let (clip, movie) = (clip.clone(), movie.clone());
             let (from, to, post, waker) = (trim.from, trim.to, self.post.clone(), ui.waker());
             std::thread::spawn(move || {
                 let result = if in_place {
                     reader.into_iter().for_each(Reader::close);
+                    making.into_iter().for_each(Making::close);
                     replace(&movie, &clip, from, to, system::recycle)
                 } else {
                     cut(&movie, &clip, from, to, beside(&clip, "")).map(|clip| Trimmed { clip, old: None })
@@ -429,6 +423,7 @@ impl Clipper {
                 if dialog.is_some() {
                     self.library.trim = None;
                 }
+                self.new_face(&clip.path, clip.secs);
                 if let Some((old, recycled)) = old {
                     return self.take_place(clip, old, recycled);
                 }
@@ -451,6 +446,7 @@ impl Clipper {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::frames::Source;
     use crate::panel::Page;
     use cpui_test::{Harness, Role, Setup};
 
@@ -675,5 +671,37 @@ pub mod tests {
         let s = target.snapshot();
         let bytes: Vec<u8> = s.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
         std::fs::write(out.join(format!("trim-real-{}x{}.bgra", s.width, s.height)), bytes).unwrap();
+
+        // Its face, in the list and unfolded. The file is let go of as soon as that is given up.
+        let clip = Clip { path: host.1.take().unwrap_or(host.0.0.library.trim.take().unwrap().path), secs: movie.secs, ..Clip::default() };
+        let copy = out.join("face.mp4");
+        std::fs::copy(&clip.path, &copy).unwrap();
+        let making = Making::start(&copy, clip.secs, || panic!("given up"));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(std::fs::remove_file(&copy).is_err());
+        making.close();
+        std::fs::remove_file(&copy).unwrap();
+        let mut app = Clipper::new(None, true);
+        app.panel.page = Page::Clips;
+        app.new_face(&clip.path, clip.secs);
+        let began = std::time::Instant::now();
+        let Ok(Message::Faced(path)) = app.messages.recv_timeout(Duration::from_secs(20)) else { panic!() };
+        println!("face {:?}", began.elapsed());
+        app.on_faced(&path);
+        app.clips = vec![clip];
+        let mut ctx = cpui::Context::new(look::theme());
+        let mut host = Host(app);
+        for (name, at) in [("list", None), ("unfolded", Some((400.0, 128.0)))] {
+            for (pressed, released) in [(at.is_some(), false), (false, at.is_some())].into_iter().chain([(false, false); 40]) {
+                ctx.input.pointer = at;
+                (ctx.input.pressed, ctx.input.released, ctx.input.down) = (pressed, released, pressed);
+                ctx.frame(&mut target, &mut host);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let s = target.snapshot();
+            let bytes: Vec<u8> = s.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
+            std::fs::write(out.join(format!("face-{name}-{}x{}.bgra", s.width, s.height)), bytes).unwrap();
+        }
+        film::drop_face(&path);
     }
 }

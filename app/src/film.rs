@@ -1,5 +1,6 @@
 //! The small grey pictures the recorder takes now and then: laid along the buffer in the save
-//! window, and one of them kept as the face of each clip.
+//! window. And the face of each clip: one picture out of its file, shown small in the list and large
+//! when the clip is unfolded.
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,9 @@ const H: usize = 72;
 const FINE: usize = 2;
 /// The size they come in.
 pub const COMES: (usize, usize) = (W * FINE, H * FINE);
+/// How many times larger than in the list a face is kept, and its size.
+const FACE_FINE: usize = 4;
+pub const FACE: (usize, usize) = (W * FACE_FINE, H * FACE_FINE);
 
 #[derive(Clone)]
 pub struct Frame {
@@ -33,20 +37,25 @@ impl Frame {
 
     /// Of `COMES` pixels.
     pub fn of(ago: f64, large: Vec<u8>) -> Frame {
-        let small = |i: usize| {
-            let (x, y) = (i % W * FINE, i / W * FINE);
-            let sum: usize = (0..FINE * FINE).map(|j| usize::from(large[(y + j / FINE) * W * FINE + x + j % FINE])).sum();
-            (sum / (FINE * FINE)) as u8
-        };
-        Frame { ago, grey: (0..W * H).map(small).collect(), large }
+        Frame { ago, grey: small(&large, FINE), large }
     }
+}
 
-    /// How much there is to see: nothing in an even picture.
-    fn contrast(&self) -> f64 {
-        let n = self.grey.len() as f64;
-        let mean = self.grey.iter().map(|v| f64::from(*v)).sum::<f64>() / n;
-        self.grey.iter().map(|v| (f64::from(*v) - mean).powi(2)).sum::<f64>() / n
-    }
+/// `W` by `H` pixels of a picture that is `fine` times larger.
+fn small(large: &[u8], fine: usize) -> Vec<u8> {
+    let mean = |i: usize| {
+        let (x, y) = (i % W * fine, i / W * fine);
+        let sum: usize = (0..fine * fine).map(|j| usize::from(large[(y + j / fine) * W * fine + x + j % fine])).sum();
+        (sum / (fine * fine)) as u8
+    };
+    (0..W * H).map(mean).collect()
+}
+
+/// How much there is to see: nothing in an even picture.
+fn contrast(grey: &[u8]) -> f64 {
+    let n = grey.len() as f64;
+    let mean = grey.iter().map(|v| f64::from(*v)).sum::<f64>() / n;
+    grey.iter().map(|v| (f64::from(*v) - mean).powi(2)).sum::<f64>() / n
 }
 
 /// How much brighter to show pictures, so that a dark game or desktop can be made out: their
@@ -135,12 +144,16 @@ pub fn picture(frames: &[Frame], (w, h): (usize, usize), grey: &[u8]) -> Option<
     (grey.len() == w * h).then(|| bitmap(w, h, 12.0, |x, y| (f32::from(grey[y * w + x]) * gain) as u8))?
 }
 
-/// The picture to know a clip of the last `secs` by: the richest of the last moments, which are
-/// what it was saved for.
-pub fn face(frames: &[Frame], secs: f64) -> Option<Vec<u8>> {
-    let recent = frames.iter().filter(|f| f.ago <= secs.min(15.0));
-    let best = recent.max_by(|a, b| a.contrast().total_cmp(&b.contrast()));
-    best.or_else(|| frames.iter().min_by(|a, b| a.ago.total_cmp(&b.ago))).map(|f| f.grey.clone())
+/// The moments of a clip of `secs` its face is chosen from: the last ones, which are what it was
+/// saved for.
+pub fn moments(secs: f64) -> Vec<f64> {
+    let last: Vec<f64> = [1.0, 4.0, 7.0, 10.0, 13.0].iter().map(|ago| secs - ago).filter(|at| *at >= 0.0).collect();
+    if last.is_empty() { vec![secs / 2.0] } else { last }
+}
+
+/// The picture to know a clip by.
+pub fn richest(greys: impl Iterator<Item = Vec<u8>>) -> Option<Vec<u8>> {
+    greys.max_by(|a, b| contrast(a).total_cmp(&contrast(b)))
 }
 
 /// Where the face of the clip at `path` is kept.
@@ -165,22 +178,21 @@ pub fn move_face(old: &Path, new: &Path) {
     let _ = fs::rename(face_file(old), face_file(new));
 }
 
-/// Gives the clip at `new` the face of the one at `old`.
-pub fn copy_face(old: &Path, new: &Path) {
-    // Only a picture for the list.
-    let _ = fs::copy(face_file(old), face_file(new));
-}
-
+/// The face of a clip for the list. Those of older versions have only the size for that.
 pub fn load_face(path: &Path) -> Option<Bitmap> {
-    fs::read(face_file(path)).ok().and_then(|g| face_bitmap(&g))
+    let grey = fs::read(face_file(path)).ok()?;
+    let gain = gain(std::iter::once(&grey[..]));
+    let grey = match grey.len() {
+        n if n == FACE.0 * FACE.1 => small(&grey, FACE_FINE),
+        n if n == W * H => grey,
+        _ => return None,
+    };
+    bitmap(W, H, 14.0, |x, y| (f32::from(grey[y * W + x]) * gain) as u8)
 }
 
-pub fn face_bitmap(grey: &[u8]) -> Option<Bitmap> {
-    if grey.len() != W * H {
-        return None;
-    }
-    let gain = gain(std::iter::once(grey));
-    bitmap(W, H, 14.0, |x, y| (f32::from(grey[y * W + x]) * gain) as u8)
+/// The same picture as large as it is kept, and as bright.
+pub fn load_large(path: &Path) -> Option<Bitmap> {
+    fs::read(face_file(path)).ok().and_then(|grey| picture(&[], FACE, &grey))
 }
 
 #[cfg(test)]
@@ -202,11 +214,26 @@ pub mod tests {
     fn pictures_come_and_go() {
         assert!(Frame::new(1.0, "00ff").is_none() && Frame::new(1.0, "zz").is_none());
         let f = Frame::new(1.0, &"0a".repeat(W * H * FINE * FINE)).unwrap();
-        assert_eq!((f.grey[0], f.contrast()), (10, 0.0));
+        assert_eq!((f.grey[0], contrast(&f.grey)), (10, 0.0));
         let frames = [scene(60.0), f];
         assert_eq!(strip(&frames, 60.0, 640.0, 28.0).unwrap().size(), (1280, 56));
-        // The even one is no face while there is a better one in the clip, but the clip is short.
-        assert_eq!(face(&frames, 60.0).unwrap()[0], 10);
-        assert!(strip(&[], 60.0, 640.0, 28.0).is_none() && face(&[], 5.0).is_none());
+        assert!(strip(&[], 60.0, 640.0, 28.0).is_none());
+    }
+
+    #[test]
+    fn a_face_is_one_picture_in_two_sizes() {
+        assert_eq!((moments(60.0), moments(5.0), moments(0.5)), (vec![59.0, 56.0, 53.0, 50.0, 47.0], vec![4.0, 1.0], vec![0.25]));
+        let half: Vec<u8> = (0..FACE.0 * FACE.1).map(|i| if i % FACE.0 < FACE.0 / 2 { 20 } else { 100 }).collect();
+        let face = richest([vec![90; half.len()], half.clone(), vec![0; half.len()]].into_iter()).unwrap();
+        assert!(face == half && richest(std::iter::empty()).is_none());
+
+        let path = std::env::temp_dir().join(format!("clipper-face-{}.mp4", std::process::id()));
+        save_face(&path, &face).unwrap();
+        assert_eq!((load_face(&path).unwrap().size(), load_large(&path).unwrap().size()), ((128, 72), (512, 288)));
+        // Of an older version.
+        save_face(&path, &[7; W * H]).unwrap();
+        assert!(load_face(&path).is_some() && load_large(&path).is_none());
+        drop_face(&path);
+        assert!(load_face(&path).is_none());
     }
 }

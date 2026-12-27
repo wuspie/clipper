@@ -2,8 +2,9 @@
 //! clip. What is being recorded has nothing to do with it.
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use serde_json::json;
@@ -36,17 +37,45 @@ impl Source {
         out.read_exact(&mut grey).ok()?;
         Some(grey)
     }
-
-    /// As a picture of a clip of `secs`.
-    pub fn frame(&mut self, at: f64, secs: f64) -> Option<Frame> {
-        self.grey(at, film::COMES).map(|g| Frame::of(secs - at, g))
-    }
 }
 
 impl Drop for Source {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// The face of a clip on its way out of the file, which is open meanwhile.
+pub struct Making {
+    pub clip: PathBuf,
+    closed: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Making {
+    /// `done` is called once the file is let go of, whether there is a face or not.
+    pub fn start(clip: &Path, secs: f64, done: impl FnOnce() + Send + 'static) -> Making {
+        let closed = Arc::<AtomicBool>::default();
+        let (theirs, path) = (closed.clone(), clip.to_owned());
+        let thread = std::thread::spawn(move || {
+            let face = Source::start(&path).ok().and_then(|mut source| {
+                let moments = film::moments(secs).into_iter().take_while(|_| !theirs.load(Ordering::Acquire));
+                film::richest(moments.map_while(|at| source.grey(at, film::FACE)))
+            });
+            if !theirs.load(Ordering::Acquire) {
+                // Only a picture for the list.
+                let _ = face.map(|f| film::save_face(&path, &f));
+                done();
+            }
+        });
+        Making { clip: clip.to_owned(), closed, thread }
+    }
+
+    /// Gives it up and waits until the file is let go of, to rename or remove it.
+    pub fn close(self) {
+        self.closed.store(true, Ordering::Release);
+        let _ = self.thread.join();
     }
 }
 
