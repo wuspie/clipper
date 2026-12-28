@@ -24,8 +24,8 @@ impl Source {
         command.spawn().map(Source)
     }
 
-    /// The brightness of what is shown at `at` seconds, `size` pixels large.
-    pub fn grey(&mut self, at: f64, (w, h): (usize, usize)) -> Option<Vec<u8>> {
+    /// What is shown at `at` seconds, of this size, in YUV 4:2:0.
+    pub fn yuv(&mut self, at: f64, (w, h): (usize, usize)) -> Option<Vec<u8>> {
         writeln!(self.0.stdin.as_mut()?, "{}", json!({ "at": at, "w": w, "h": h })).ok()?;
         let out = self.0.stdout.as_mut()?;
         let mut size = [0; 8];
@@ -33,9 +33,9 @@ impl Source {
         if size != [(w as u32).to_le_bytes(), (h as u32).to_le_bytes()].concat()[..] {
             return None;
         }
-        let mut grey = vec![0; w * h];
-        out.read_exact(&mut grey).ok()?;
-        Some(grey)
+        let mut yuv = vec![0; film::bytes((w, h))];
+        out.read_exact(&mut yuv).ok()?;
+        Some(yuv)
     }
 }
 
@@ -61,7 +61,7 @@ impl Making {
         let thread = std::thread::spawn(move || {
             let face = Source::start(&path).ok().and_then(|mut source| {
                 let moments = film::moments(secs).into_iter().take_while(|_| !theirs.load(Ordering::Acquire));
-                film::richest(moments.map_while(|at| source.grey(at, film::FACE)))
+                film::richest(moments.map_while(|at| source.yuv(at, film::FACE)))
             });
             if !theirs.load(Ordering::Acquire) {
                 // Only a picture for the list.
@@ -149,7 +149,7 @@ impl Reader {
 
     /// The latest large picture and its size, if there is a new one.
     pub fn take_large(&self) -> Option<((usize, usize), Vec<u8>)> {
-        self.shared.0.lock().unwrap().large.take().map(|grey| (self.size, grey))
+        self.shared.0.lock().unwrap().large.take().map(|yuv| (self.size, yuv))
     }
 
     pub fn take_strip(&self) -> Option<Vec<Frame>> {
@@ -187,15 +187,14 @@ fn work(clip: &Path, size: (usize, usize), state: &Mutex<State>, changed: &Condv
         // The large one first: it is what is being looked at.
         if let Some(at) = s.wanted.take() {
             drop(s);
-            let grey = source.grey(at, size)?;
-            state.lock().unwrap().large = Some(grey);
+            let yuv = source.yuv(at, size)?;
+            state.lock().unwrap().large = Some(yuv);
             wake();
         } else {
             let (ago, at) = s.cells.remove(0);
             let last = s.cells.is_empty();
             drop(s);
-            let grey = source.grey(at, film::COMES)?;
-            strip.push(Frame::of(ago, grey));
+            strip.push(Frame::of(ago, source.yuv(at, film::COMES)?)?);
             if last {
                 state.lock().unwrap().strip = Some(std::mem::take(&mut strip));
                 wake();

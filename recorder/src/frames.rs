@@ -2,8 +2,9 @@
 //! the same program, started as `--frames <clip>`: it records nothing and ends with its stdin.
 //!
 //! Each line of stdin asks for what is shown at a moment, and is answered on stdout with the
-//! width and the height as two little-endian `u32` and that many bytes of brightness; both are zero
-//! if there is no such picture.
+//! width and the height as two little-endian `u32` and the picture in YUV 4:2:0; both are zero if
+//! there is no such picture. That is a byte of brightness for each pixel, then the blue and then the
+//! red difference at half the size on each side, of BT.709 and from 0 to 255. The sides are even.
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::{BufRead, Write};
 use std::ptr::{null, null_mut};
@@ -223,67 +224,114 @@ impl Clip {
         self.shown.1.is_some()
     }
 
-    fn grey(&mut self, ask: &Ask) -> Option<Vec<u8>> {
-        if !self.find(ask.at) {
+    fn yuv(&mut self, ask: &Ask) -> Option<Vec<u8>> {
+        if ask.w % 2 != 0 || ask.h % 2 != 0 || !self.find(ask.at) {
             return None;
         }
         unsafe {
             let frame = &*self.shown.0;
             let name = av_get_pix_fmt_name(frame.format);
-            let limited = match (!name.is_null()).then(|| CStr::from_ptr(name).to_bytes())? {
-                b"yuv420p" | b"nv12" => true,
-                b"yuvj420p" => false,
+            // Which plane the red difference is in, and how many bytes its pixels are apart.
+            let (limited, red, step) = match (!name.is_null()).then(|| CStr::from_ptr(name).to_bytes())? {
+                b"yuv420p" => (true, 2, 1),
+                b"yuvj420p" => (false, 2, 1),
+                b"nv12" => (true, 1, 2),
                 _ => return None,
             };
-            let (w, h, line) = (usize::try_from(frame.width).ok()?, usize::try_from(frame.height).ok()?, usize::try_from(frame.linesize[0]).ok()?);
-            if frame.data[0].is_null() || w == 0 || h == 0 || line < w {
+            let (w, h) = (usize::try_from(frame.width).ok()?, usize::try_from(frame.height).ok()?);
+            if w == 0 || h == 0 {
                 return None;
             }
-            let pixels = std::slice::from_raw_parts(frame.data[0], line * (h - 1) + w);
+            let plane = |i: usize, first: usize, step: usize, (w, h): (usize, usize)| {
+                let line = usize::try_from(frame.linesize[i]).ok()?;
+                if frame.data[i].is_null() || line < w * step {
+                    return None;
+                }
+                let pixels = std::slice::from_raw_parts(frame.data[i].add(first), line * (h - 1) + (w - 1) * step + 1);
+                Some(Plane { pixels, line, step, size: (w, h) })
+            };
+            let half = (w.div_ceil(2), h.div_ceil(2));
+            let planes = [plane(0, 0, 1, (w, h))?, plane(1, 0, step, half)?, plane(red, step - 1, step, half)?];
             let (small, at) = fit((w, h), (ask.w, ask.h));
-            Some(framed(&shrink(pixels, line, (w, h), small, limited), small, at, (ask.w, ask.h)))
+            let mut out = Vec::with_capacity(ask.w * ask.h * 3 / 2);
+            for (i, plane) in planes.iter().enumerate() {
+                let (part, black) = if i == 0 { (1, 0) } else { (2, 128) };
+                let of = |(a, b): (usize, usize)| (a / part, b / part);
+                let range = match (limited, i) {
+                    (false, _) => Range::Full,
+                    (true, 0) => Range::Brightness,
+                    (true, _) => Range::Difference,
+                };
+                out.extend(framed(&plane.shrink(of(small), range), of(small), of(at), of((ask.w, ask.h)), black));
+            }
+            Some(out)
         }
     }
 }
 
 /// How large a picture is and where it begins when all of it is shown in the middle of a place of
-/// other proportions.
+/// other proportions. All of it is even, as two pixels share a colour.
 fn fit((w, h): (usize, usize), (to_w, to_h): (usize, usize)) -> ((usize, usize), (usize, usize)) {
-    // Rounded to the nearest pixel, and there is always one.
-    let side = |side: usize, to: usize, from: usize| ((side * to + from / 2) / from).max(1);
+    // Rounded to the nearest pair of pixels, and there is always one.
+    let side = |side: usize, to: usize, from: usize| ((side * to + from) / (from * 2) * 2).max(2);
     let small = if w * to_h > h * to_w { (to_w, side(h, to_w, w).min(to_h)) } else { (side(w, to_h, h).min(to_w), to_h) };
-    (small, (to_w.saturating_sub(small.0) / 2, to_h.saturating_sub(small.1) / 2))
+    (small, (to_w.saturating_sub(small.0) / 4 * 2, to_h.saturating_sub(small.1) / 4 * 2))
 }
 
-/// A picture of `w` by `h` at a place in a larger black one.
-fn framed(grey: &[u8], (w, h): (usize, usize), (x, y): (usize, usize), (to_w, to_h): (usize, usize)) -> Vec<u8> {
-    let mut out = vec![0; to_w * to_h];
+/// A plane of `w` by `h` at a place in a larger one, which is `black` around it.
+fn framed(plane: &[u8], (w, h): (usize, usize), (x, y): (usize, usize), (to_w, to_h): (usize, usize), black: u8) -> Vec<u8> {
+    let mut out = vec![black; to_w * to_h];
     if out.is_empty() {
         return out;
     }
-    for (from, to) in grey.chunks_exact(w).zip(out.chunks_exact_mut(to_w).skip(y).take(h)) {
+    for (from, to) in plane.chunks_exact(w).zip(out.chunks_exact_mut(to_w).skip(y).take(h)) {
         to[x..x + w].copy_from_slice(from);
     }
     out
 }
 
-/// The brightness of a picture at another size, each pixel the mean of those it is made of.
-fn shrink(pixels: &[u8], line: usize, (w, h): (usize, usize), (to_w, to_h): (usize, usize), limited: bool) -> Vec<u8> {
-    let span = |i: usize, from: usize, to: usize| {
-        let start = i * from / to;
-        start..((i + 1) * from / to).max(start + 1)
-    };
-    let mut out = Vec::with_capacity(to_w * to_h);
-    for y in 0..to_h {
-        for x in 0..to_w {
-            let (across, down) = (span(x, w, to_w), span(y, h, to_h));
-            let count = across.len() * down.len();
-            let sum: usize = down.map(|y| pixels[y * line..][across.clone()].iter().map(|v| usize::from(*v)).sum::<usize>()).sum();
-            let mean = sum as f32 / count as f32;
-            out.push(if limited { (mean - 16.0) * 255.0 / 219.0 } else { mean } as u8);
+/// What the bytes of a plane go from and to: video leaves room at both ends.
+#[derive(Clone, Copy)]
+enum Range {
+    Full,
+    Brightness,
+    Difference,
+}
+
+/// The brightness of a picture, or one of the differences that make its colour.
+struct Plane<'a> {
+    pixels: &'a [u8],
+    /// How many bytes its rows are apart, and its pixels.
+    line: usize,
+    step: usize,
+    size: (usize, usize),
+}
+
+impl Plane<'_> {
+    /// The plane at another size and in the full range, each pixel the mean of those it is made of.
+    fn shrink(&self, (to_w, to_h): (usize, usize), range: Range) -> Vec<u8> {
+        let span = |i: usize, from: usize, to: usize| {
+            let start = i * from / to;
+            start..((i + 1) * from / to).max(start + 1)
+        };
+        let mut out = Vec::with_capacity(to_w * to_h);
+        for y in 0..to_h {
+            for x in 0..to_w {
+                let (across, down) = (span(x, self.size.0, to_w), span(y, self.size.1, to_h));
+                let count = across.len() * down.len();
+                let row = |y: usize| self.pixels[y * self.line + across.start * self.step..].iter().step_by(self.step).take(across.len());
+                let sum: usize = down.map(|y| row(y).map(|v| usize::from(*v)).sum::<usize>()).sum();
+                let mean = sum as f32 / count as f32;
+                out.push(match range {
+                    Range::Full => mean,
+                    Range::Brightness => (mean - 16.0) * 255.0 / 219.0,
+                    // Rounded, so that what has no colour gets none.
+                    Range::Difference => ((mean - 128.0) * 255.0 / 224.0 + 128.0).round(),
+                } as u8);
+            }
         }
+        out
     }
-    out
 }
 
 pub fn serve(path: &str) {
@@ -293,9 +341,9 @@ pub fn serve(path: &str) {
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let Ok(ask) = serde_json::from_str::<Ask>(&line) else { break };
-        let grey = clip.grey(&ask).unwrap_or_default();
-        let (w, h) = if grey.is_empty() { (0, 0) } else { (ask.w as u32, ask.h as u32) };
-        let sent = out.write_all(&w.to_le_bytes()).and_then(|()| out.write_all(&h.to_le_bytes())).and_then(|()| out.write_all(&grey)).and_then(|()| out.flush());
+        let yuv = clip.yuv(&ask).unwrap_or_default();
+        let (w, h) = if yuv.is_empty() { (0, 0) } else { (ask.w as u32, ask.h as u32) };
+        let sent = out.write_all(&w.to_le_bytes()).and_then(|()| out.write_all(&h.to_le_bytes())).and_then(|()| out.write_all(&yuv)).and_then(|()| out.flush());
         if sent.is_err() {
             break;
         }
@@ -310,9 +358,13 @@ mod tests {
     fn pictures_shrink_by_their_means() {
         // Two rows of four with one byte of padding; black and white of video are 16 and 235.
         let pixels = [16, 16, 235, 235, 9, 16, 16, 235, 235];
-        assert_eq!(shrink(&pixels, 5, (4, 2), (2, 1), true), [0, 255]);
-        assert_eq!(shrink(&pixels, 5, (4, 2), (1, 1), false), [125]);
-        assert_eq!(shrink(&[7, 8], 2, (2, 1), (4, 2), false), [7, 7, 8, 8, 7, 7, 8, 8]);
+        let plane = Plane { pixels: &pixels, line: 5, step: 1, size: (4, 2) };
+        assert_eq!(plane.shrink((2, 1), Range::Brightness), [0, 255]);
+        assert_eq!(plane.shrink((1, 1), Range::Full), [125]);
+        assert_eq!(Plane { pixels: &[7, 8], line: 2, step: 1, size: (2, 1) }.shrink((4, 2), Range::Full), [7, 7, 8, 8, 7, 7, 8, 8]);
+        // Differences that lie in turn, the second of them.
+        let pixels = [128, 16, 128, 128, 9, 9, 128, 16, 128, 240];
+        assert_eq!(Plane { pixels: &pixels[1..], line: 6, step: 2, size: (2, 2) }.shrink((2, 2), Range::Difference), [1, 128, 1, 255]);
     }
 
     #[test]
@@ -320,9 +372,9 @@ mod tests {
         for size in [(1280, 720), (1920, 1080), (2560, 1440)] {
             assert_eq!([(512, 288), (256, 144), (576, 324)].map(|to| fit(size, to)), [((512, 288), (0, 0)), ((256, 144), (0, 0)), ((576, 324), (0, 0))]);
         }
-        assert_eq!(fit((3440, 1440), (512, 288)), ((512, 214), (0, 37)));
-        assert_eq!(fit((606, 1080), (512, 288)), ((162, 288), (175, 0)));
-        assert_eq!(fit((4096, 2), (512, 288)).0, (512, 1));
-        assert_eq!(framed(&[5, 6], (2, 1), (1, 1), (4, 3)), [0, 0, 0, 0, 0, 5, 6, 0, 0, 0, 0, 0]);
+        assert_eq!(fit((3440, 1440), (512, 288)), ((512, 214), (0, 36)));
+        assert_eq!(fit((606, 1080), (512, 288)), ((162, 288), (174, 0)));
+        assert_eq!(fit((4096, 2), (512, 288)).0, (512, 2));
+        assert_eq!(framed(&[5, 6], (2, 1), (1, 1), (4, 3), 0), [0, 0, 0, 0, 0, 5, 6, 0, 0, 0, 0, 0]);
     }
 }

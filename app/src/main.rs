@@ -281,6 +281,9 @@ impl Clipper {
         if new.games != old.games {
             self.send_scene();
         }
+        if new.color != old.color {
+            self.library.recolor();
+        }
         new.save()
     }
 
@@ -335,7 +338,7 @@ impl Clipper {
         let sent = self.send(json!({ "cmd": "mark", "id": id }));
         self.before = system::front_window();
         let suggested = self.game.as_ref().map_or("Desktop".to_owned(), |g| g.name.clone());
-        let mut popup = Popup::new(id, suggested, self.config().buffer_secs.into(), system::monitor_of(self.before), self.config().film);
+        let mut popup = Popup::new(id, suggested, self.config().buffer_secs.into(), system::monitor_of(self.before), self.config().film, self.config().color);
         popup.dead = !sent;
         popup.tags = self.known_tags();
         let size = popup.size();
@@ -970,7 +973,7 @@ mod tests {
         assert!(!app.may_quit());
         // With nothing to lose there is nothing to wait for, not even an open save window or a copy for
         // Discord.
-        app.popup = Some(Popup::new(3, "Desktop".into(), 60.0, [0; 4], false));
+        app.popup = Some(Popup::new(3, "Desktop".into(), 60.0, [0; 4], false, false));
         app.shrink = Some(shrink::Shrink::example(5, "", 40));
         app.quit(false);
         assert!(app.popup.is_none() && app.may_quit() && app.toast.is_none());
@@ -1027,7 +1030,7 @@ mod tests {
         app.restart_recorder();
         assert!(app.restarting.is_some());
         app.pending.clear();
-        app.popup = Some(Popup::new(3, "Desktop".into(), 60.0, [0; 4], false));
+        app.popup = Some(Popup::new(3, "Desktop".into(), 60.0, [0; 4], false, false));
         app.restart_in_time();
         assert!(app.restarting.is_some());
         app.popup = None;

@@ -18,7 +18,7 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   window is driven through `cpui_test::Harness` (`app/src/popup.rs`).
 - Seven tests are ignored by default and run by name with `-- --ignored`:
   - `pictures` draws every screen as raw BGRA into the folder in `OUT`; use it to look at a change of the interface.
-    `TAG` is the language, such as `de`.
+    `TAG` is the language, such as `de`; `COLOR=1` draws pictures of clips in colour, in `real_frames` too.
   - `real_clip` checks the clip in `CLIP`: one video track and four of sound.
   - `real_cut` cuts the middle third of the clip in `CLIP` into the new file `OUT`.
   - `real_frames` decodes pictures of the clip in `CLIP` and draws the trim dialog and the list with them into the folder `OUT`. It
@@ -96,13 +96,16 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   description per track, an edit list of an optional gap and one stretch. A change of the muxer's arguments is checked
   with `real_cut`. A cut leaves out `udta`, as chapters there are of the whole clip.
 - **Pictures of a clip.** `clipper-rec.exe --frames <clip>` is a process of its own beside the one that records. It
-  answers each line of JSON (`at`, `w`, `h`) with the size and the brightness in binary: `recorder/src/frames.rs` writes
-  what `Source` in `app/src/frames.rs` reads. Small pictures are always 16:9, in the buffer too: those of
+  answers each line of JSON (`at`, `w`, `h`) with the size and the picture in binary: `recorder/src/frames.rs` writes
+  what `Source` in `app/src/frames.rs` reads. All pictures, those of the buffer too, are in YUV 4:2:0 of BT.709 in the
+  full range with even sides, whether they are shown in colour or not: that is the setting `color`, applied when drawing.
+  Small pictures are always 16:9, in the buffer too: those of
   other proportions come with black bars, never stretched. An open file cannot be renamed or removed, so whatever
   does that first closes the `Making` of the clip.
 - **Faces.** Each clip has one picture in `thumbs`, `film::FACE` large, for both the list and the unfolded clip. It is made
   out of the file by `Making` once the clip is saved or trimmed. Older versions kept only a small one: the first time
-  such a clip is unfolded, the face is made anew.
+  such a clip is unfolded, the face is made anew. Others kept only the brightness. With `color` on, faces without colour
+  are made anew once they are seen in the list, one at a time.
 - **Copies for Discord.** `clipper-rec.exe --shrink <JSON>` is another process of its own: `Job` in
   `recorder/src/shrink.rs` reads what `Shrink::start` in `app/src/shrink.rs` writes, and `Line` there reads what it
   tells. It gives up when its stdin closes. FFmpeg writes much to stderr, so it must not be a pipe that nobody reads.
@@ -154,7 +157,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `app/src/roll.rs`: the time with rolling digits.
 - `app/src/icon.rs`: drawing the icon, for the app and for `build.rs`.
 - `app/src/look.rs`: theme, font and shared widgets. The look is black and white: meaning is told by brightness
-  and shape, never by hue.
+  and shape, never by hue. Only pictures of clips may have colour, if the user turns it on.
 - `app/src/config.rs`: settings, the clip list on disk, file names, reading MP4 files.
 - `app/src/update.rs`: finding, downloading and installing new versions, and putting the old one back.
 - `app/src/net.rs`: downloading over HTTP, SHA-256 and signatures, with what Windows has.

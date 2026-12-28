@@ -387,26 +387,46 @@ impl Probe {
         self.read(source, |rows| rows.iter().flat_map(|row| row.chunks_exact(4)).map(|p| p[0].max(p[1]).max(p[2])).max())?
     }
 
-    /// A small grey picture, a quarter of the size on each side: every pixel is the mean of
-    /// sixteen, so that fine detail does not turn into noise.
-    fn grey(&self, source: *mut obs_source) -> Option<Vec<u8>> {
+    /// A small picture, a quarter of the size on each side: every pixel is the mean of sixteen, so
+    /// that fine detail does not turn into noise.
+    fn yuv(&self, source: *mut obs_source) -> Option<Vec<u8>> {
         self.read(source, |rows| {
-            let mut out = Vec::with_capacity(rows.len() / 4 * self.size.0 as usize / 4);
+            let mut means = Vec::with_capacity(rows.len() / 4 * self.size.0 as usize / 4);
             for four in rows.chunks_exact(4) {
                 for x in (0..self.size.0 as usize * 4).step_by(16) {
-                    let sum: u32 = four.iter().flat_map(|row| row[x..x + 16].chunks_exact(4)).map(|p| u32::from(p[0]) * 29 + u32::from(p[1]) * 150 + u32::from(p[2]) * 77).sum();
-                    out.push((sum / (16 * 256)) as u8);
+                    let mut sum = [0u32; 3];
+                    for p in four.iter().flat_map(|row| row[x..x + 16].chunks_exact(4)) {
+                        (0..3).for_each(|i| sum[i] += u32::from(p[i]));
+                    }
+                    means.push(sum.map(|s| s as f32 / 16.0));
                 }
             }
-            out
+            yuv(&means, self.size.0 as usize / 4)
         })
     }
+}
+
+/// A picture of pixels of blue, green and red, `w` wide, in YUV 4:2:0 as `frames.rs` has it. Its sides
+/// are even.
+fn yuv(pixels: &[[f32; 3]], w: usize) -> Vec<u8> {
+    let bright = |[b, g, r]: [f32; 3]| 0.0722 * b + 0.7152 * g + 0.2126 * r;
+    let mut out: Vec<u8> = pixels.iter().map(|p| bright(*p).round() as u8).collect();
+    // Of the blue and of the red.
+    for (channel, whole) in [(0, 1.8556), (2, 1.5748)] {
+        for two in pixels.chunks_exact(w * 2) {
+            for x in (0..w).step_by(2) {
+                let difference: f32 = [x, x + 1, x + w, x + w + 1].iter().map(|i| two[*i][channel] - bright(two[*i])).sum();
+                out.push((difference / 4.0 / whole + 128.0).round() as u8);
+            }
+        }
+    }
+    out
 }
 
 /// A picture of what was being recorded at a moment.
 struct Shot {
     at: i64,
-    grey: Vec<u8>,
+    yuv: Vec<u8>,
 }
 
 struct Mark {
@@ -674,7 +694,7 @@ impl Recorder {
         let oldest = now - (secs * 1e6) as i64 - self.shot_every;
         self.shots.retain(|s| s.at >= oldest);
         if !self.paused && self.shots.last().is_none_or(|s| now - s.at >= self.shot_every) {
-            self.shots.extend(self.camera.grey(unsafe { obs_scene_get_source(self.scene) }).map(|grey| Shot { at: now, grey }));
+            self.shots.extend(self.camera.yuv(unsafe { obs_scene_get_source(self.scene) }).map(|yuv| Shot { at: now, yuv }));
         }
     }
 
@@ -683,7 +703,7 @@ impl Recorder {
         // The newest first, as they matter most.
         let frames: Vec<Value> = (self.shots.iter().rev())
             .map(|s| {
-                let hex: String = s.grey.iter().flat_map(|v| [v >> 4, v & 15]).map(|d| char::from_digit(d.into(), 16).unwrap()).collect();
+                let hex: String = s.yuv.iter().flat_map(|v| [v >> 4, v & 15]).map(|d| char::from_digit(d.into(), 16).unwrap()).collect();
                 json!([(until - s.at).max(0) as f64 / 1e6, hex])
             })
             .collect();
@@ -1085,6 +1105,14 @@ fn mute(channel: u32, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_are_told_from_brightness() {
+        // Two by two of grey, of blue and of red.
+        let (grey, blue, red) = ([90.0; 3], [255.0, 0.0, 0.0], [0.0, 0.0, 255.0]);
+        let row = [grey, grey, blue, blue, red, red];
+        assert_eq!(yuv(&[row, row].concat(), 6), [90, 90, 18, 18, 54, 54, 90, 90, 18, 18, 54, 54, 128, 255, 99, 128, 116, 255]);
+    }
 
     #[test]
     fn no_border_around_the_screen_on_windows_10() {

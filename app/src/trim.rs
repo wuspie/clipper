@@ -49,6 +49,8 @@ pub struct Trim {
     /// How many pictures were asked for it.
     cells: usize,
     large: Option<Bitmap>,
+    /// Whether pictures are in colour.
+    color: bool,
     from: f64,
     to: f64,
     /// Whether the end was moved last, and not the start.
@@ -76,7 +78,7 @@ impl Trim {
         self.working
     }
 
-    fn new(path: PathBuf, waker: cpui::Waker) -> Trim {
+    fn new(path: PathBuf, color: bool, waker: cpui::Waker) -> Trim {
         let loading = Arc::new(Mutex::new(None));
         let (to, from) = (loading.clone(), path.clone());
         std::thread::spawn(move || {
@@ -84,7 +86,7 @@ impl Trim {
             *to.lock().unwrap() = Some(loaded);
         });
         let reader = read(&path, waker);
-        Trim { path, loading, movie: None, reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, from: 0.0, to: 0.0, end: false, grip: None, working: false, let_go: false, error: None }
+        Trim { path, loading, movie: None, reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, color, from: 0.0, to: 0.0, end: false, grip: None, working: false, let_go: false, error: None }
     }
 
     fn load(&mut self, ui: &mut Ui<'_>) {
@@ -226,8 +228,8 @@ impl Trim {
         if let Some(frames) = self.reader.take_strip() {
             (self.frames, self.strip) = (frames, None);
         }
-        if let Some((size, grey)) = self.reader.take_large() {
-            self.large = film::picture(&self.frames, size, &grey);
+        if let Some((size, yuv)) = self.reader.take_large() {
+            self.large = film::picture(&self.frames, size, &yuv, self.color);
         }
         if self.reader.failed() && self.large.is_none() {
             ui.text(t::no_frames()).text_sm().muted();
@@ -291,7 +293,7 @@ impl Trim {
             self.reader.fill((0..self.cells).map(|i| (secs - middle(i), near(middle(i)))).collect());
         }
         if self.strip.as_ref().is_none_or(|s| s.0 != inner) && !self.frames.is_empty() {
-            self.strip = film::strip(&self.frames, secs, inner, HEIGHT).map(|b| (inner, b));
+            self.strip = film::strip(&self.frames, secs, inner, HEIGHT, self.color).map(|b| (inner, b));
             ui.request_repaint();
         }
         if self.working {
@@ -369,7 +371,7 @@ fn cut(movie: &Movie, clip: &Clip, from: f64, to: f64, path: PathBuf) -> Result<
 
 impl Clipper {
     pub fn open_trim(&mut self, ui: &mut Ui<'_>, path: PathBuf) {
-        self.library.trim = Some(Trim::new(path, ui.waker()));
+        self.library.trim = Some(Trim::new(path, self.config().color, ui.waker()));
         ui.open_dialog(DIALOG);
     }
 
@@ -628,19 +630,20 @@ pub mod tests {
     }
 
     /// The dialog as it is with a clip of a minute.
-    pub fn example(frames: Vec<Frame>, end: bool) -> Trim {
+    pub fn example(frames: Vec<Frame>, end: bool, color: bool) -> Trim {
         let path = std::env::temp_dir().join(format!("clipper-example-{}.mp4", std::process::id()));
         crate::mp4::tests::sample_file(&path, 60);
         let movie = Movie::open(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        let large = (!frames.is_empty()).then(|| (0..576 * 324).map(|i| (i / 576 * 200 / 324 + i % 576 / 12) as u8).collect());
+        let large = (!frames.is_empty()).then(|| (0..576 * 324).map(|i| (i / 576 * 200 / 324 + i % 576 / 12) as u8).chain((0..576 * 324 / 2).map(|i| (100 + i % 288 / 5) as u8)).collect());
         let reader = Reader::still((576, 324), large, frames);
         let loading = Arc::default();
-        Trim { path, loading, to: 48.0, from: 14.0, movie: Some(Arc::new(movie)), reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, end, grip: None, working: false, let_go: false, error: None }
+        Trim { path, loading, to: 48.0, from: 14.0, movie: Some(Arc::new(movie)), reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, color, end, grip: None, working: false, let_go: false, error: None }
     }
 
     /// Shows a real clip with the recorder's program and its libraries, which are looked for in
     /// `engine` beside the tests, and draws it into `OUT`: `CLIP=file OUT=folder cargo test real_frames -- --ignored`.
+    /// `COLOR=1` shows it in colour.
     #[test]
     #[ignore]
     fn real_frames() {
@@ -652,12 +655,14 @@ pub mod tests {
         let key = movie.keys[movie.keys.len() / 2];
         for (i, at) in [0.0, key, key - BEFORE, key + 1.0, key + 1.5, movie.secs - BEFORE, 1.0].into_iter().enumerate() {
             let began = std::time::Instant::now();
-            let grey = source.grey(at, size).unwrap();
+            let yuv = source.yuv(at, size).unwrap();
             println!("{at:.3} {:?}", began.elapsed());
-            std::fs::write(out.join(format!("frame-{i}-{at:.3}.grey")), grey).unwrap();
+            std::fs::write(out.join(format!("frame-{i}-{at:.3}.yuv")), yuv).unwrap();
         }
         // And the dialog itself, once all its pictures are there.
+        let color = std::env::var("COLOR").is_ok();
         let mut app = Clipper::new(None, true);
+        app.config.lock().unwrap().color = color;
         app.clips = Vec::new();
         app.panel.page = Page::Clips;
         let mut target = cpui::Offscreen::with_fonts(760.0, 720.0, 1.5, &look::fonts()).unwrap();
@@ -683,6 +688,7 @@ pub mod tests {
         making.close();
         std::fs::remove_file(&copy).unwrap();
         let mut app = Clipper::new(None, true);
+        app.config.lock().unwrap().color = color;
         app.panel.page = Page::Clips;
         app.new_face(&clip.path, clip.secs);
         let began = std::time::Instant::now();

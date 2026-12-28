@@ -90,6 +90,8 @@ pub struct Popup {
     strip: Option<Bitmap>,
     /// Whether to show them, or a plain bar.
     film: bool,
+    /// Whether they are in colour.
+    color: bool,
     /// The middle of the grip in the strip, whether it is held, and by which point from the cut.
     handle: f32,
     dragging: bool,
@@ -136,7 +138,7 @@ pub fn ease_out(t: f32) -> f32 {
 }
 
 impl Popup {
-    pub fn new(id: u64, suggested: String, buffer_secs: f64, monitor: [i32; 4], film: bool) -> Popup {
+    pub fn new(id: u64, suggested: String, buffer_secs: f64, monitor: [i32; 4], film: bool, color: bool) -> Popup {
         Popup {
             id,
             text: suggested.clone(),
@@ -152,6 +154,7 @@ impl Popup {
             frames: Vec::new(),
             strip: None,
             film,
+            color,
             handle: 0.0,
             dragging: false,
             grip: None,
@@ -189,7 +192,7 @@ impl Popup {
 
     pub fn set_frames(&mut self, frames: Vec<Frame>) {
         let secs = self.marked.as_ref().map_or(0.0, |m| m.0);
-        self.strip = film::strip(&frames, secs, STRIP.0, STRIP.1);
+        self.strip = film::strip(&frames, secs, STRIP.0, STRIP.1, self.color);
         self.frames = frames;
     }
 
@@ -473,7 +476,7 @@ impl Popup {
         if let Some(i) = film::nearest(&self.frames, secs)
             && self.large.as_ref().is_none_or(|l| l.0 != i)
         {
-            self.large = film::large(&self.frames, i).map(|b| (i, b));
+            self.large = film::large(&self.frames, i, self.color).map(|b| (i, b));
         }
         let Some((_, large)) = &self.large else { return };
         // It grows out of the handle.
@@ -605,7 +608,7 @@ mod tests {
     }
 
     fn host() -> cpui_test::Harness<Host> {
-        let mut popup = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], true);
+        let mut popup = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], true, false);
         popup.marked = Some((300.0, vec![seg("Desktop", 300.0, 100.0), seg("Lethal Company", 100.0, 0.0)]));
         popup.tags = vec!["ace".into(), "смешное".into(), "смех".into()];
         cpui_test::Harness::with(cpui_test::Setup::new().size(SIZE.0, SIZE.1 + UNDER), Host(popup, None))

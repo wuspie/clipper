@@ -34,6 +34,8 @@ pub struct Config {
     pub discord_mb: u32,
     /// Pictures along the buffer in the save window, and its start to drag; else a plain bar.
     pub film: bool,
+    /// Pictures of clips in colour; else black and white, as the rest of the look.
+    pub color: bool,
     pub buffer_secs: u32,
     pub quality: u8,
     pub codec: String,
@@ -61,6 +63,7 @@ impl Default for Config {
             other_disks: true,
             discord_mb: 20,
             film: true,
+            color: false,
             buffer_secs: 300,
             quality: 1,
             codec: "av1".into(),

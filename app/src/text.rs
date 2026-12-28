@@ -229,6 +229,8 @@ texts! {
     hotkey_about: "Click it to change it", "Нажмите на неё, чтобы сменить", "Haz clic para cambiarlo", "Clique para mudar", "Zum Ändern anklicken";
     film: "Frames on the bar", "Кадры на полосе", "Fotogramas en la barra", "Quadros na barra", "Bilder auf der Leiste";
     film_about: "And trimming with the mouse. A plain bar without them", "И обрезка мышью. Без них обычная полоса", "Y recorte con el ratón. Sin ellos, una barra simple", "E corte com o mouse. Sem eles, uma barra simples", "Und Kürzen mit der Maus. Ohne sie eine einfache Leiste";
+    color: "Pictures in colour", "Цветные кадры", "Imágenes en color", "Imagens em cores", "Bilder in Farbe";
+    color_about: "In the list, when saving and when trimming. Black and white without it", "В списке, при сохранении и обрезке. Иначе ЧБ", "En la lista, al guardar y al recortar. Si no, en blanco y negro", "Na lista, ao salvar e ao cortar. Sem isso, em preto e branco", "In der Liste, beim Speichern und Kürzen. Sonst schwarz-weiß";
     discord_size: "Size for Discord", "Размер для Discord", "Tamaño para Discord", "Tamanho para o Discord", "Größe für Discord";
     discord_size_about: "Without Nitro 20 MB can be sent", "Без Nitro можно отправить 20 МБ", "Sin Nitro se pueden enviar 20 MB", "Sem o Nitro dá para enviar 20 MB", "Ohne Nitro gehen 20 MB";
     folder_about: "Each game gets a folder in it", "Внутри будет папка на каждую игру", "Dentro habrá una carpeta por juego", "Dentro haverá uma pasta por jogo", "Darin bekommt jedes Spiel einen Ordner";
