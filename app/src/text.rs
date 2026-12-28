@@ -58,6 +58,7 @@ texts! {
     quit: "Quit", "Выйти", "Salir", "Sair", "Beenden";
     window_clip: "Clipper: clip", "Clipper: клип", "Clipper: clip", "Clipper: clipe", "Clipper: Clip";
     window_saved: "Clipper: saved", "Clipper: сохранено", "Clipper: guardado", "Clipper: salvo", "Clipper: gespeichert";
+    closing: "Closing once the clip is saved", "Закроюсь, когда клип сохранится", "Se cerrará cuando se guarde el clip", "Vai fechar quando o clipe for salvo", "Schließt, sobald der Clip gespeichert ist";
     no_hotkeys: "hotkeys are not available", "горячие клавиши недоступны", "los atajos no están disponibles", "os atalhos não estão disponíveis", "Tastenkürzel sind nicht verfügbar";
     no_hotkey(text): "“{text}” is not a key combination, an example: alt-f8", "«{text}» не похоже на сочетание, пример: alt-f8", "«{text}» no es una combinación de teclas, ejemplo: alt-f8", "“{text}” não é uma combinação de teclas, exemplo: alt-f8", "„{text}“ ist keine Tastenkombination, Beispiel: alt-f8";
     hotkey_taken(text, e): "{text} does not work, another program may be using it ({e})", "{text} не работает, возможно, занята другой программой ({e})", "{text} no funciona, puede que la use otro programa ({e})", "{text} não funciona, outro programa pode estar usando ({e})", "{text} funktioniert nicht, vielleicht nutzt es ein anderes Programm ({e})";

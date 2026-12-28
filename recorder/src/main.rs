@@ -1,5 +1,6 @@
 //! Records the screen or a game into memory with libobs, and writes the last seconds of it to a
-//! file when asked. Controlled by lines of JSON on stdin; reports on stdout. Exits with its parent.
+//! file when asked. Controlled by lines of JSON on stdin; reports on stdout. Exits with its parent,
+//! once the clips asked for are written.
 mod buffer;
 mod ffi;
 mod frames;
@@ -437,6 +438,31 @@ fn wants_hook(has: bool, method: &str, gave: bool, mode: &str, steady: Duration)
     steady < HOOK_TRIES
 }
 
+/// How long the recorder, once it is to end, goes on for clips on their way to a file. `FINISH` in
+/// `app/src/recorder.rs` says the same.
+const FINISH: Duration = Duration::from_secs(60);
+
+/// The threads that write clips.
+#[derive(Default)]
+struct Writes(Vec<std::thread::JoinHandle<()>>);
+
+impl Writes {
+    fn begin(&mut self, work: impl FnOnce() + Send + 'static) {
+        self.0.push(std::thread::spawn(work));
+    }
+
+    /// Whether one is still at work. What it has to tell is told before it ends.
+    fn any(&mut self) -> bool {
+        self.0.retain(|w| !w.is_finished());
+        !self.0.is_empty()
+    }
+}
+
+/// Whether the recorder, which was to end this long ago, has nothing to wait for any more.
+fn may_end(ago: Duration, finishing: bool) -> bool {
+    !finishing || ago >= FINISH
+}
+
 struct Recorder {
     size: (u32, u32),
     fps: u32,
@@ -454,6 +480,7 @@ struct Recorder {
     shot_every: i64,
     paused: bool,
     marks: HashMap<u64, Mark>,
+    writes: Writes,
     /// When each thing started being recorded, newest last.
     timeline: Vec<(i64, String)>,
     video: *mut obs_encoder,
@@ -693,9 +720,14 @@ impl Recorder {
         }
     }
 
-    fn write(&self, id: u64, moment: Moment, secs: f64, path: PathBuf, spare: bool) {
+    /// Whether a clip that was asked for is not in its file yet.
+    fn finishing(&mut self) -> bool {
+        self.writes.any() || self.marks.values().any(|m| m.save.is_some())
+    }
+
+    fn write(&mut self, id: u64, moment: Moment, secs: f64, path: PathBuf, spare: bool) {
         let streams = self.streams();
-        std::thread::spawn(move || {
+        self.writes.begin(move || {
             let result = buffer::cut(&moment.packets, moment.until, (secs * 1e6) as i64)
                 .ok_or_else(|| "the buffer is empty".to_owned())
                 .and_then(|(packets, seconds)| {
@@ -932,6 +964,7 @@ fn start(cfg: &Config) -> Result<Recorder, String> {
             shot_every: (cfg.max_secs * 1_000_000 / 60).max(2_000_000),
             paused: false,
             marks: HashMap::new(),
+            writes: Writes::default(),
             timeline: Vec::new(),
             video,
             audio,
@@ -987,6 +1020,9 @@ fn main() {
     };
     rec.set_scene(None);
     let mut tick = Instant::now();
+    // Since when it is to end. Until then it goes on as usual, so that it is heard and the marks get
+    // their last pictures.
+    let mut ending: Option<Instant> = None;
     loop {
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
@@ -1006,12 +1042,17 @@ fn main() {
                 }
                 rec.arrange();
             }
-            Ok(Command::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(Command::Quit) => _ = ending.get_or_insert_with(Instant::now),
+            // It comes at once, as `Quit` was the last that could come.
+            Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(100)),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         rec.settle();
-        if FAILED.load(Relaxed) {
+        if FAILED.load(Relaxed) && ending.is_none() {
             fatal("the encoder stopped");
+            ending = Some(Instant::now());
+        }
+        if ending.is_some_and(|since| may_end(since.elapsed(), rec.finishing())) {
             break;
         }
         if tick.elapsed() >= Duration::from_secs(1) {
@@ -1095,5 +1136,24 @@ mod tests {
         assert!(!game("Menu:Unity:a.exe", 2, "auto").runs_on(&old));
         assert!(!game("Menu:Unity:a.exe", 1, "game").runs_on(&old));
         assert!(!game("Menu:Splash:a.exe", 1, "auto").runs_on(&old));
+    }
+
+    #[test]
+    fn the_end_waits_for_clips_being_written() {
+        let mut writes = Writes::default();
+        assert!(may_end(Duration::ZERO, writes.any()));
+        let (done, wait) = mpsc::channel::<()>();
+        writes.begin(move || _ = wait.recv());
+        // One that broke is not waited for.
+        writes.begin(|| std::panic::resume_unwind(Box::new(())));
+        assert!(!may_end(Duration::from_secs(5), writes.any()));
+        assert!(may_end(FINISH, writes.any()), "not for ever");
+        done.send(()).unwrap();
+        let start = Instant::now();
+        while writes.any() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(may_end(Duration::ZERO, writes.any()));
     }
 }

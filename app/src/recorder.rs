@@ -71,6 +71,16 @@ pub enum Event {
     Stopped,
 }
 
+/// How long the recorder, once it is to end, goes on for clips on their way to a file. `FINISH` in
+/// `recorder/src/main.rs` says the same.
+const FINISH: Duration = Duration::from_secs(60);
+
+/// Whether one that was told to end `waited` ago, and was last heard `silent` ago, hangs. It goes on
+/// reporting while it writes clips.
+fn hangs(waited: Duration, silent: Duration) -> bool {
+    waited.min(silent) > Duration::from_secs(5) || waited > FINISH + Duration::from_secs(5)
+}
+
 struct Shared {
     child: Mutex<Option<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
@@ -145,6 +155,7 @@ impl Recorder {
         stdin.as_mut().is_some_and(|s| writeln!(s, "{command}").and_then(|()| s.flush()).is_ok())
     }
 
+    /// Kills it, with the clips it writes.
     pub fn restart(&self) {
         *self.0.heard.lock().unwrap() = Instant::now();
         if let Some(child) = self.0.child.lock().unwrap().as_mut() {
@@ -152,13 +163,15 @@ impl Recorder {
         }
     }
 
-    /// Ends it for good, and waits for that a little: its files are about to be replaced.
+    /// Ends it for good, and waits for that: its files are about to be replaced. It writes the clips
+    /// that are on their way to a file first.
     pub fn stop(&self) {
         self.0.stopped.store(true, Relaxed);
         *self.0.stdin.lock().unwrap() = None;
         let start = Instant::now();
         while self.0.child.lock().unwrap().is_some() {
-            if start.elapsed() > Duration::from_secs(5) {
+            let silent = self.0.heard.lock().unwrap().elapsed();
+            if hangs(start.elapsed(), silent) {
                 self.restart();
                 break;
             }
@@ -190,4 +203,16 @@ fn spawn(c: &Config) -> Result<Child, String> {
         .creation_flags(0x0800_0000)
         .spawn()
         .map_err(|e| crate::text::recorder_not_started(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recorder_that_writes_is_not_taken_for_one_that_hangs() {
+        let secs = Duration::from_secs;
+        assert!(!hangs(secs(3), secs(20)) && !hangs(secs(40), secs(1)) && !hangs(FINISH, secs(1)));
+        assert!(hangs(secs(6), secs(6)) && hangs(FINISH + secs(6), secs(1)));
+    }
 }

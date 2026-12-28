@@ -69,7 +69,12 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   none. Which screen that is, `Config::picture` in the app and `start` in the recorder must decide alike. A screen that
   changes while recording does not restart the recorder, as that clears the buffer: the picture gets bars until the next start.
 - **Heartbeat.** The recorder reports a status every second, and the app restarts it after 30 seconds of silence, so
-  nothing may block the recorder's main loop for long. It exits when its stdin closes.
+  nothing may block the recorder's main loop for long.
+- **The end of the recorder.** On `quit`, or when its stdin closes, the recorder first finishes the clips it was asked to
+  save, and goes on reporting meanwhile, for at most `FINISH`, which is the same in `recorder/src/main.rs` and
+  `app/src/recorder.rs`. `Recorder::restart` kills it with its clips. So the app closes only through `Clipper::quit` and
+  restarts it through `restart_recorder`: both wait until the clips are in the list, but not longer than `PATIENCE`, nor
+  for a recorder that is silent.
 - **The log of the recorder.** Runs go on in the same `recorder.log`, so a crash is found before the start that followed
   it; a run without `the recorder ends` or `fatal` crashed or was killed. Paths and titles of clips are not logged. Only the thread of
   `log.rs` touches the files; `log::last` waits for it, a second at most, and is only for when the process is about to end.

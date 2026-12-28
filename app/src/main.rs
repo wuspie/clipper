@@ -50,6 +50,11 @@ const ID: &str = "io.github.clipper.app";
 /// The app was closed to install the version that waits.
 static INSTALL: AtomicBool = AtomicBool::new(false);
 
+/// How long closing the app or restarting the recorder is put off at most for what is being written.
+const PATIENCE: Duration = Duration::from_secs(120);
+/// The recorder reports every second. Clips of one that is silent for this long are not waited for.
+const SILENCE: Duration = Duration::from_secs(10);
+
 enum Message {
     Recorder(Event),
     Seen(Seen),
@@ -78,6 +83,15 @@ struct Pending {
     asked: f64,
     /// Made by the Doctor to look at, not to keep.
     test: bool,
+}
+
+/// The user wants the app closed.
+struct Quitting {
+    since: Instant,
+    /// To be run again as administrator.
+    admin: bool,
+    /// Something had to be waited for, and the user was told.
+    waited: bool,
 }
 
 struct Toast {
@@ -146,6 +160,11 @@ pub struct Clipper {
     ask_update: Option<Sender<()>>,
     /// The user wants the new version, which waits for clips on their way to a file.
     installing: bool,
+    quitting: Option<Quitting>,
+    /// Since when the recorder is to be restarted, which waits for them too.
+    restarting: Option<Instant>,
+    /// While it is there, `update` looks again and again whether it is time.
+    beat: Option<Arc<()>>,
     background: bool,
 }
 
@@ -209,6 +228,9 @@ impl Clipper {
             update: update::State::Unknown,
             ask_update: None,
             installing: false,
+            quitting: None,
+            restarting: None,
+            beat: None,
             background,
         };
         this.bind_hotkeys();
@@ -262,7 +284,22 @@ impl Clipper {
         new.save()
     }
 
+    /// Restarts the recorder as soon as no clip can be lost by it.
     fn restart_recorder(&mut self) {
+        self.restarting.get_or_insert_with(Instant::now);
+        self.restart_in_time();
+        if self.restarting.is_some() {
+            self.keep_looking();
+        }
+    }
+
+    fn restart_in_time(&mut self) {
+        let Some(since) = self.restarting else { return };
+        // What an open save window is about is gone with the recorder as well.
+        if self.in_time(since) && (self.writing() || self.popup.as_ref().is_some_and(|p| !p.dead)) {
+            return;
+        }
+        self.restarting = None;
         self.fatal = None;
         self.status = None;
         if let Some(r) = &self.recorder {
@@ -333,20 +370,83 @@ impl Clipper {
     }
 
     /// Closes the app to install the version that waits, as soon as no clip can be lost by it.
-    pub fn install(&mut self, waker: cpui::Waker) {
-        if !std::mem::replace(&mut self.installing, true) {
-            // `update` looks again and again whether it is time.
-            std::thread::spawn(move || {
-                loop {
-                    waker.wake();
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-            });
-        }
+    pub fn install(&mut self) {
+        self.installing = true;
+        self.keep_looking();
+    }
+
+    fn keep_looking(&mut self) {
+        let Some(waker) = self.waker.clone().filter(|_| self.beat.is_none()) else { return };
+        let beat = Arc::new(());
+        let there = Arc::downgrade(&beat);
+        self.beat = Some(beat);
+        std::thread::spawn(move || {
+            while there.strong_count() > 0 {
+                waker.wake();
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+    }
+
+    /// Whether clips are on their way to a file.
+    fn writing(&self) -> bool {
+        !self.pending.is_empty() || !self.quick.is_empty()
+    }
+
+    fn trimming(&self) -> bool {
+        self.library.trim.as_ref().is_some_and(trim::Trim::working)
     }
 
     fn busy(&self) -> bool {
-        self.popup.is_some() || !self.pending.is_empty() || !self.quick.is_empty() || self.shrink.is_some() || self.library.trim.as_ref().is_some_and(trim::Trim::working)
+        self.popup.is_some() || self.writing() || self.shrink.is_some() || self.trimming()
+    }
+
+    /// Whether to go on waiting for clips of the recorder, which began at `since`.
+    fn in_time(&self, since: Instant) -> bool {
+        since.elapsed() < PATIENCE && self.status_at.elapsed() < SILENCE
+    }
+
+    /// Closes the app as soon as the clips on their way to a file are in the list, and runs it again
+    /// as administrator with `admin`. An open save window is closed without saving. A copy for Discord
+    /// is given up, as it can take minutes and be made again.
+    pub fn quit(&mut self, admin: bool) {
+        if let Some(p) = self.popup.take() {
+            self.send(json!({ "cmd": "drop", "id": p.id }));
+        }
+        match &mut self.quitting {
+            Some(q) => q.admin = admin,
+            None => self.quitting = Some(Quitting { since: Instant::now(), admin, waited: false }),
+        }
+        self.keep_looking();
+    }
+
+    /// Whether it is time to close the app. Until then the user is told why it is still there.
+    fn may_quit(&mut self) -> bool {
+        let Some((since, waited)) = self.quitting.as_ref().map(|q| (q.since, q.waited)) else { return false };
+        let note = self.toast.as_ref().filter(|t| t.until > Instant::now()).map(|t| t.level);
+        if self.in_time(since) && self.writing() || since.elapsed() < PATIENCE && self.trimming() {
+            if !waited || note.is_none() {
+                // One note tells all, also how saving went.
+                self.leaving = None;
+                self.notify(t::closing().into(), Level::Waiting);
+            }
+            self.quitting.iter_mut().for_each(|q| q.waited = true);
+            return false;
+        }
+        // How saving went is to be read first.
+        !waited || note.is_none_or(|level| level == Level::Waiting)
+    }
+
+    /// The app is not to be closed after all.
+    fn stay(&mut self) {
+        self.quitting = None;
+        self.toast.take_if(|t| t.level == Level::Waiting);
+    }
+
+    fn run_as_admin(&mut self) -> bool {
+        // Let go of the name first, or the new one would hand over to this and exit.
+        drop(self.instance.take());
+        std::env::current_exe().is_ok_and(|exe| system::open(&exe, "runas", ""))
     }
 
     /// Tags of the clips so far, the most used first and, of those, the latest. The one of clips
@@ -428,7 +528,12 @@ impl Clipper {
 
     fn notify(&mut self, text: String, level: Level) {
         let monitor = system::monitor_of(system::front_window());
-        let until = Instant::now() + Duration::from_millis(if level == Level::Good { 2200 } else { 6000 });
+        let until = Instant::now() + match level {
+            Level::Good => Duration::from_millis(2200),
+            // Until what is waited for is there.
+            Level::Waiting => PATIENCE,
+            _ => Duration::from_secs(6),
+        };
         self.toast = Some(Toast { text, level, until, monitor, placed: false });
     }
 
@@ -530,6 +635,8 @@ impl Clipper {
             Event::BadCommand { error } => self.fatal = Some(t::other_recorder(error)),
             Event::Stopped => {
                 self.status = None;
+                // The next one starts with the settings of the moment.
+                self.restarting = None;
                 if let Some(p) = &mut self.popup {
                     p.dead = true;
                 }
@@ -636,8 +743,8 @@ impl App for Clipper {
                     ui.waker().wake();
                 }
                 Pick::Open => ui.open_window(Window::MAIN, main_options()),
-                Pick::Update => self.install(ui.waker()),
-                Pick::Quit => ui.quit(),
+                Pick::Update => self.install(),
+                Pick::Quit => self.quit(false),
                 Pick::Nothing => {}
             }
         } else if window == popup::toast_window() {
@@ -712,29 +819,35 @@ impl App for Clipper {
                 }
             }
         }
-        if quick {
+        if quick && self.quitting.is_none() {
             self.save_quick();
         }
+        let mut launches = Vec::new();
         if let Some(instance) = &self.instance {
             instance.wake_with(app.waker());
-            for launch in instance.activations() {
-                match launch.args().first().and_then(|a| a.to_str()) {
-                    Some("--clip") => clip = true,
-                    Some("--quit") => app.quit(),
-                    Some("--background") => {}
-                    _ => app.open_window(Window::MAIN, main_options()),
+            launches.extend(instance.activations());
+        }
+        for launch in launches {
+            match launch.args().first().and_then(|a| a.to_str()) {
+                Some("--clip") => clip = true,
+                Some("--quit") => self.quit(false),
+                Some("--background") => {}
+                _ => {
+                    // Started again while this one was about to close.
+                    self.stay();
+                    app.open_window(Window::MAIN, main_options());
                 }
             }
         }
         let events: Vec<_> = self.tray.iter().flat_map(Tray::events).collect();
         for event in events {
             match event {
-                TrayEvent::Menu(id) if id == "quit" => app.quit(),
+                TrayEvent::Menu(id) if id == "quit" => self.quit(false),
                 TrayEvent::Menu(id) if id == "clip" => clip = true,
                 _ => app.open_window(Window::MAIN, main_options()),
             }
         }
-        if clip {
+        if clip && self.quitting.is_none() {
             self.open_popup(app);
         }
         if let Some(at) = menu::asked() {
@@ -750,12 +863,25 @@ impl App for Clipper {
                 Message::Update(state) => self.update = state,
             }
         }
-        if self.installing && !self.busy() && !INSTALL.load(Relaxed) {
+        self.restart_in_time();
+        if self.may_quit() {
+            if self.quitting.take().is_some_and(|q| q.admin) && !self.run_as_admin() {
+                self.stay();
+                self.panel.error = Some(t::not_admin().into());
+            } else {
+                self.installing = false;
+                app.quit();
+            }
+        }
+        if self.installing && self.quitting.is_none() && !self.busy() && !INSTALL.load(Relaxed) {
             INSTALL.store(true, Relaxed);
             if let Some(r) = &self.recorder {
                 r.stop();
             }
             app.quit();
+        }
+        if !self.installing && self.quitting.is_none() && self.restarting.is_none() {
+            self.beat = None;
         }
         if self.toast.as_ref().is_some_and(|t| !t.placed) && self.popup.is_none() {
             app.open_window(popup::toast_window(), popup::toast_options());
@@ -823,6 +949,101 @@ mod tests {
         app.quick.insert(8, Quick { suggested: "Desktop".into(), marked: None });
         app.on_event(Event::Stopped);
         assert!(app.quick.is_empty() && app.toast.is_some_and(|t| t.level == Level::Bad));
+    }
+
+    fn pending(test: bool) -> Pending {
+        Pending { title: String::new(), tags: Vec::new(), sources: Vec::new(), asked: 5.0, test }
+    }
+
+    fn saved(id: u64) -> Event {
+        Event::Saved { id, path: std::env::temp_dir().join("clipper-none.mp4"), secs: 5.0, bytes: 1 << 20, elsewhere: None }
+    }
+
+    /// As if the note was there for as long as it stays.
+    fn read_note(app: &mut Clipper) {
+        app.toast.as_mut().unwrap().until = Instant::now();
+    }
+
+    #[test]
+    fn quitting_waits_for_clips() {
+        let mut app = Clipper::new(None, true);
+        assert!(!app.may_quit());
+        // With nothing to lose there is nothing to wait for, not even an open save window or a copy for
+        // Discord.
+        app.popup = Some(Popup::new(3, "Desktop".into(), 60.0, [0; 4], false));
+        app.shrink = Some(shrink::Shrink::example(5, "", 40));
+        app.quit(false);
+        assert!(app.popup.is_none() && app.may_quit() && app.toast.is_none());
+
+        let mut app = Clipper::new(None, true);
+        app.pending.insert(7, pending(false));
+        app.pending.insert(8, pending(false));
+        app.quit(false);
+        let told = |app: &Clipper| app.toast.as_ref().map(|t| t.level);
+        assert!(!app.may_quit() && told(&app) == Some(Level::Waiting));
+        app.on_event(saved(7));
+        assert!(!app.may_quit() && told(&app) == Some(Level::Good));
+        // The note comes back for the other one.
+        read_note(&mut app);
+        assert!(!app.may_quit() && told(&app) == Some(Level::Waiting));
+        app.on_event(Event::SaveFailed { id: 8, error: "the buffer is empty".into() });
+        assert!(!app.may_quit() && told(&app) == Some(Level::Bad), "it is to be read");
+        read_note(&mut app);
+        assert!(app.may_quit());
+
+        // Started again meanwhile.
+        app.pending.insert(9, pending(false));
+        app.quit(false);
+        assert!(!app.may_quit());
+        app.stay();
+        app.pending.clear();
+        assert!(!app.may_quit() && app.toast.is_none_or(|t| t.level != Level::Waiting));
+        config::save_clips(&[]).unwrap();
+    }
+
+    #[test]
+    fn quitting_does_not_wait_for_ever() {
+        let Some(long_ago) = Instant::now().checked_sub(PATIENCE) else { return };
+        let mut app = Clipper::new(None, true);
+        app.quick.insert(7, Quick { suggested: "Desktop".into(), marked: None });
+        app.quit(false);
+        assert!(!app.may_quit());
+        app.quitting.as_mut().unwrap().since = long_ago;
+        assert!(app.may_quit());
+        app.quitting.as_mut().unwrap().since = Instant::now();
+        assert!(!app.may_quit());
+        app.status_at = long_ago;
+        assert!(app.may_quit(), "the recorder is silent");
+    }
+
+    #[test]
+    fn a_restart_waits_for_clips() {
+        let mut app = Clipper::new(None, true);
+        app.fatal = Some("x".into());
+        app.restart_recorder();
+        assert!(app.restarting.is_none() && app.fatal.is_none());
+
+        app.pending.insert(7, pending(true));
+        app.restart_recorder();
+        assert!(app.restarting.is_some());
+        app.pending.clear();
+        app.popup = Some(Popup::new(3, "Desktop".into(), 60.0, [0; 4], false));
+        app.restart_in_time();
+        assert!(app.restarting.is_some());
+        app.popup = None;
+        app.restart_in_time();
+        assert!(app.restarting.is_none());
+
+        // One that hangs is restarted at once, and one that ended needs no other restart.
+        app.pending.insert(8, pending(true));
+        app.restart_recorder();
+        app.on_event(Event::Stopped);
+        assert!(app.restarting.is_none() && app.pending.is_empty());
+        let Some(long_ago) = Instant::now().checked_sub(SILENCE) else { return };
+        app.pending.insert(9, pending(true));
+        app.status_at = long_ago;
+        app.restart_recorder();
+        assert!(app.restarting.is_none());
     }
 
     #[test]

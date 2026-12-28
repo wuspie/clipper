@@ -82,7 +82,7 @@ impl Clipper {
         })
     }
 
-    fn mend(&mut self, ui: &mut Ui<'_>, fix: &Fix) {
+    fn mend(&mut self, fix: &Fix) {
         let result = match fix {
             Fix::ThisIsAGame => self.mark_as(true),
             Fix::NotAGame => self.mark_as(false),
@@ -105,15 +105,8 @@ impl Clipper {
                 Ok(())
             }
             Fix::RunAsAdmin => {
-                // Let go of the name first, or the new one would hand over to this and exit.
-                let held = self.instance.take();
-                drop(held);
-                if std::env::current_exe().is_ok_and(|exe| system::open(&exe, "runas", "")) {
-                    ui.quit();
-                    Ok(())
-                } else {
-                    Err(t::not_admin().into())
-                }
+                self.quit(true);
+                Ok(())
             }
         };
         self.panel.error = result.err();
@@ -239,7 +232,7 @@ impl Clipper {
             });
         });
         if let Some(fix) = chosen {
-            self.mend(ui, &fix);
+            self.mend(&fix);
         }
     }
 
@@ -401,7 +394,7 @@ impl Clipper {
             });
         });
         if install {
-            self.install(ui.waker());
+            self.install();
         }
         if check {
             self.check_update();
@@ -772,6 +765,7 @@ mod tests {
         draw("toast-shrunk", popup::TOAST, &mut Screen::Toast(t::shrunk(18.7, 720), Level::Good));
         draw("toast-bad", popup::TOAST, &mut Screen::Toast(t::not_saved(t::not_running()), Level::Bad));
         draw("toast-elsewhere", popup::TOAST, &mut Screen::Toast(t::saved_full(r"D:\Clipper", "2:46"), Level::Warning));
+        draw("toast-closing", popup::TOAST, &mut Screen::Toast(t::closing().into(), Level::Waiting));
         draw("toast-gone", popup::TOAST, &mut Screen::Toast(t::not_saved(t::mark_gone()), Level::Bad));
         draw("toast-list", popup::TOAST, &mut Screen::Toast(t::not_listed(std::io::Error::from_raw_os_error(5)), Level::Bad));
 
