@@ -49,7 +49,8 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
 - Never stop, restart or replace a running `clipper.exe` or `clipper-rec.exe` (also not through `clipper.exe --quit`):
   the user records with it, and the buffer is lost with the process. Ask the user to close it.
 - Never edit or delete `clipper.json`, `clips.jsonl`, `thumbs/` or `logs/` in `dist/Clipper`, nor the clips themselves:
-  they are the user's data. `logs/recorder.log` may be read to diagnose the recorder.
+  they are the user's data. `logs/recorder.log` and the older `recorder.1.log` to `recorder.4.log` may be read
+  to diagnose the recorder.
 - Never edit `vendor/`: it is the downloaded OBS and its sources, kept to read and to copy from.
 
 ## Contracts
@@ -61,6 +62,9 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   `recorder/src/main.rs` reads them. A setting added there is also added to `Config::needs_restart`.
 - **Heartbeat.** The recorder reports a status every second, and the app restarts it after 30 seconds of silence, so
   nothing may block the recorder's main loop for long. It exits when its stdin closes.
+- **The log of the recorder.** Runs go on in the same `recorder.log`, so a crash is found before the start that followed
+  it; a run without `the recorder ends` or `fatal` crashed or was killed. Paths and titles of clips are not logged. Only the thread of
+  `log.rs` touches the files; `log::last` waits for it, a second at most, and is only for when the process is about to end.
 - **The moment of a clip.** A clip ends when the hotkey is pressed, not when it is confirmed: `mark` is sent before
   anything else is done, and `save` or `drop` follows with the same `id`.
   The encoder is behind the screen, so the recorder keeps a `Moment` and writes the clip once its last pictures are there.
@@ -143,6 +147,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `app/src/system.rs`: small calls to Windows (autostart, recycle bin, clipboard, disk space).
 - `recorder/src/main.rs`: libobs set up, scene and capture choice, encoders, marks, status, the command loop.
 - `recorder/src/buffer.rs`: the ring of encoded packets, cutting a clip, writing it through `obs-ffmpeg-mux.exe`.
+- `recorder/src/log.rs`: the log: its files and their limit, counting lines that repeat, panics.
 - `recorder/src/places.rs`: the folder a clip is written to, and other disks when it is full or out of reach.
 - `recorder/src/frames.rs`: `--frames`, decoding pictures of a saved clip with the FFmpeg of OBS.
 - `recorder/src/shrink.rs`: `--shrink`, encoding a small copy of a clip with the FFmpeg of OBS.

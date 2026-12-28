@@ -3,12 +3,12 @@
 mod buffer;
 mod ffi;
 mod frames;
+mod log;
 mod places;
 mod shrink;
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::fs::File;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -66,8 +66,6 @@ struct Config {
 static RING: Mutex<Option<Ring>> = Mutex::new(None);
 static OUTPUT: AtomicPtr<obs_output> = AtomicPtr::new(null_mut());
 static FAILED: AtomicBool = AtomicBool::new(false);
-/// The log, and how many bytes may still go into it.
-static LOG: Mutex<Option<(File, usize)>> = Mutex::new(None);
 /// Loudest sample since the last status of the mix, game, microphone and Discord, as f32 bits.
 static PEAKS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 const TRACKS: [&str; 4] = ["Mix", "Game", "Microphone", "Discord"];
@@ -77,6 +75,16 @@ fn emit(value: Value) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{value}");
     let _ = out.flush();
+}
+
+fn save_failed(id: u64, error: &str) {
+    emit(json!({ "ev": "save_failed", "id": id, "error": error }));
+    log::line(&format!("clip {id} was not saved: {error}"));
+}
+
+fn fatal(error: &str) {
+    emit(json!({ "ev": "fatal", "error": error }));
+    log::last(&format!("fatal: {error}"));
 }
 
 fn c(text: &str) -> CString {
@@ -111,28 +119,32 @@ impl Drop for Data {
     }
 }
 
-extern "C" fn on_log(level: c_int, format: *const c_char, args: *mut c_void, _: *mut c_void) {
-    if level > 300 {
-        return;
-    }
+/// The text of a message of libobs, which comes as for `vprintf`.
+fn message(format: *const c_char, args: *mut c_void) -> String {
     let mut s = dstr { array: null_mut(), len: 0, capacity: 0 };
-    let line = unsafe {
+    unsafe {
         dstr_vprintf(&mut s, format, args);
         let line = text(s.array);
         bfree(s.array.cast());
         line
-    };
+    }
+}
+
+extern "C" fn on_log(level: c_int, format: *const c_char, args: *mut c_void, _: *mut c_void) {
+    if level > 300 {
+        return;
+    }
+    let line = message(format, args);
     // A program that is not running, such as Discord, is looked for all day.
     if line.contains("invalidated.  Retrying") || line.contains("Failed to find window") || line.contains("Device '' failed to start") {
         return;
     }
-    if let Ok(mut log) = LOG.lock()
-        && let Some((file, left)) = log.as_mut()
-        && *left > line.len()
-    {
-        *left -= line.len();
-        let _ = writeln!(file, "{line}");
-    }
+    log::line(&line);
+}
+
+/// libobs cannot go on, and ends the process once this returns.
+extern "C" fn on_crash(format: *const c_char, args: *mut c_void, _: *mut c_void) {
+    log::last(&format!("libobs crashed: {}", message(format, args)));
 }
 
 // The output libobs hands encoded packets to.
@@ -610,7 +622,7 @@ impl Recorder {
     fn save(&mut self, id: u64, secs: f64, path: PathBuf, spare: bool) {
         match self.marks.get_mut(&id) {
             Some(mark) => mark.save = Some((secs, path, spare)),
-            None => emit(json!({ "ev": "save_failed", "id": id, "error": "the recording of this moment is already dropped" })),
+            None => save_failed(id, "the recording of this moment is already dropped"),
         }
     }
 
@@ -628,7 +640,10 @@ impl Recorder {
                     let bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
                     Ok(json!({ "ev": "saved", "id": id, "path": path, "secs": seconds, "bytes": bytes, "elsewhere": elsewhere }))
                 });
-            emit(result.unwrap_or_else(|e| json!({ "ev": "save_failed", "id": id, "error": e })));
+            match result {
+                Ok(saved) => emit(saved),
+                Err(e) => save_failed(id, &e),
+            }
         });
     }
 
@@ -706,6 +721,7 @@ fn start(cfg: &Config) -> Result<Recorder, String> {
     let slashes = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
     unsafe {
         base_set_log_handler(on_log, null_mut());
+        base_set_crash_handler(on_crash, null_mut());
         if !obs_startup(c"en-US".as_ptr(), c(&slashes(root.join("config"))).as_ptr(), null_mut()) {
             return Err("libobs did not start".into());
         }
@@ -877,7 +893,10 @@ fn main() {
         eprintln!("clipper-rec is started by Clipper");
         std::process::exit(2);
     };
-    *LOG.lock().unwrap() = args.next().and_then(|p| File::create(p).ok()).map(|f| (f, 5 << 20));
+    if let Some(path) = args.next() {
+        log::start(path.into());
+        log::line(concat!("===== the recorder of Clipper v", env!("CARGO_PKG_VERSION_MAJOR"), " starts ====="));
+    }
     *RING.lock().unwrap() = Some(Ring { max_usec: cfg.max_secs * 1_000_000, max_bytes: half_of_memory(), ..Ring::default() });
 
     let (sender, commands) = mpsc::channel();
@@ -895,7 +914,7 @@ fn main() {
     let mut rec = match start(&cfg) {
         Ok(rec) => rec,
         Err(error) => {
-            emit(json!({ "ev": "fatal", "error": error }));
+            fatal(&error);
             std::process::exit(1);
         }
     };
@@ -925,7 +944,7 @@ fn main() {
         }
         rec.settle();
         if FAILED.load(Relaxed) {
-            emit(json!({ "ev": "fatal", "error": "the encoder stopped" }));
+            fatal("the encoder stopped");
             break;
         }
         if tick.elapsed() >= Duration::from_secs(1) {
@@ -939,6 +958,8 @@ fn main() {
     if let Some(ring) = RING.lock().unwrap().as_mut() {
         ring.clear();
     }
+    // A run with neither this line in the log nor a fatal error was killed or crashed.
+    log::last("===== the recorder ends =====");
     // The system frees the rest at once; libobs taking itself apart only risks hanging here.
     std::process::exit(0);
 }

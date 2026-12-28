@@ -97,6 +97,7 @@ pub const OUTPUT_FLAGS: u32 = 1 | 2 | 4 | 16; // AV, encoded, several audio trac
 pub const GS_BGRA: c_int = 5;
 
 pub type LogHandler = extern "C" fn(c_int, *const c_char, *mut c_void, *mut c_void);
+pub type CrashHandler = extern "C" fn(*const c_char, *mut c_void, *mut c_void);
 pub type MeterCallback = extern "C" fn(*mut c_void, *const f32, *const f32, *const f32);
 
 #[link(name = "obs", kind = "raw-dylib")]
@@ -113,6 +114,7 @@ unsafe extern "C" {
     pub fn obs_get_lagged_frames() -> u32;
     pub fn obs_get_total_frames() -> u32;
     pub fn base_set_log_handler(h: LogHandler, param: *mut c_void);
+    pub fn base_set_crash_handler(h: CrashHandler, param: *mut c_void);
     pub fn dstr_vprintf(d: *mut dstr, format: *const c_char, args: *mut c_void);
     pub fn bfree(p: *mut c_void);
     pub fn os_gettime_ns() -> u64;
