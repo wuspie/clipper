@@ -163,7 +163,7 @@ impl Clipper {
                         ui.row().w_fill().px(12).py(8).gap(10).items_center().bg(SURFACE).border(1, WHITE).rounded(12).children(|ui| {
                             look::mark(ui, Level::Bad);
                             ui.text(error).w_fill();
-                            if ui.button(t::close()).icon(IconName::Close).icon_only().small().ghost().clicked() {
+                            if ui.button(t::close()).icon(IconName::Close).icon_only().small().ghost().tooltip(t::close()).clicked() {
                                 self.panel.error = None;
                             }
                         });
@@ -777,6 +777,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(12));
         }
         assert!(way.is_sorted() && way[0] < way[39] && way[39] == 0x14, "{way:?}");
+    }
+
+    #[test]
+    fn an_error_is_shown_until_it_is_closed() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        let mut app = Clipper::new(None, true);
+        app.panel.page = Page::Clips;
+        app.panel.error = Some("Не вышло".into());
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
+        h.settle();
+        // The window has a button of this name too, above it.
+        let y = h.get(Role::Label, "Не вышло").rect().y;
+        let close = h.all(Role::Button).into_iter().find(|b| b.name() == Some("Закрыть") && b.rect().y > y - 20.0).unwrap().rect();
+        h.click_at((close.x + close.w / 2.0, close.y + close.h / 2.0));
+        h.settle();
+        assert!(h.app.0.panel.error.is_none() && h.find(Role::Label, "Не вышло").is_none());
     }
 
     /// Draws every screen with the system's fonts into the folder `OUT`, as raw BGRA:
