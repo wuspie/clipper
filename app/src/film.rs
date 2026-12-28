@@ -209,6 +209,80 @@ pub fn picture(frames: &[Frame], size: (usize, usize), all: &[u8], radius: f32, 
     bitmap(size.0, size.1, radius, |x, y| picture.at(x as f32, y as f32, gain, color))
 }
 
+/// One picture cut out of a film, with its edges and holes, that can be turned.
+pub struct Scrap {
+    pixels: Vec<[u8; 3]>,
+}
+
+impl Scrap {
+    /// Of one of `frames`, as bright as it is in the strip.
+    pub fn new(frames: &[Frame], which: usize, color: bool) -> Option<Scrap> {
+        let picture = Yuv::new(&frames.get(which)?.large, COMES)?;
+        let gain = gain(frames.iter().map(Frame::bright));
+        // Of half the size, about as large as it is shown: finer ones flicker as they turn.
+        let pixels = (0..W * H).map(|i| {
+            let (x, y) = ((i % W * 2) as f32, (i / W * 2) as f32);
+            let four = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(r, d)| picture.at(x + r, y + d, gain, color));
+            [0, 1, 2].map(|c| (four.iter().map(|p| u16::from(p[c])).sum::<u16>() / 4) as u8)
+        });
+        let pixels = pixels.collect();
+        Some(Scrap { pixels })
+    }
+
+    /// The soft shadow around it, as it may lie on anything.
+    const SHADOW: f32 = 4.0;
+    /// What is beside the picture, where the next one was cut off.
+    const SIDE: f32 = 2.0;
+
+    /// The pixels of a square that it fits in whichever way it is turned, on a screen of this scale.
+    pub fn side((w, h): (f32, f32), band: f32, scale: f32) -> usize {
+        let across = (w + 2.0 * Scrap::SIDE).hypot(h + 2.0 * band) + 2.0 * Scrap::SHADOW;
+        (across * scale).ceil() as usize + 2
+    }
+
+    /// The colour of its picture at a place in pixels, between the four around it.
+    fn at(&self, x: f32, y: f32) -> [f32; 3] {
+        let (x, y) = ((x - 0.5).clamp(0.0, (W - 1) as f32), (y - 0.5).clamp(0.0, (H - 1) as f32));
+        let (left, top) = (x as usize, y as usize);
+        let (right, below) = ((left + 1).min(W - 1), (top + 1).min(H - 1));
+        let (r, d) = (x.fract(), y.fract());
+        let of = |x: usize, y: usize, c: usize| f32::from(self.pixels[y * W + x][c]);
+        [0, 1, 2].map(|c| (of(left, top, c) * (1.0 - r) + of(right, top, c) * r) * (1.0 - d) + (of(left, below, c) * (1.0 - r) + of(right, below, c) * r) * d)
+    }
+
+    /// Turned clockwise by `angle`, its picture `w` by `h` between edges of `band`, in a square of `n`
+    /// pixels with its middle at `middle`, which need not be a whole pixel.
+    pub fn turned(&self, (w, h): (f32, f32), band: f32, angle: f32, n: usize, middle: (f32, f32), scale: f32) -> Option<Bitmap> {
+        const SHADOW: f32 = Scrap::SHADOW;
+        let (wide, tall) = (w + 2.0 * Scrap::SIDE, h + 2.0 * band);
+        // How far a place is outside of a box around the middle.
+        let outside = |x: f32, y: f32, w: f32, h: f32, r: f32| {
+            let (dx, dy) = (x.abs() - w / 2.0 + r, y.abs() - h / 2.0 + r);
+            dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r
+        };
+        let cover = |d: f32| (0.5 - d * scale).clamp(0.0, 1.0);
+        let pitch = wide / (wide / 8.0).round();
+        let (sin, cos) = angle.sin_cos();
+        let mut out = Vec::with_capacity(n * n * 4);
+        for i in 0..n * n {
+            let place = |v: usize, middle: f32| (v as f32 + 0.5 - middle) / scale;
+            let (px, py) = (place(i % n, middle.0), place(i / n, middle.1));
+            let (x, y) = (px * cos + py * sin, py * cos - px * sin);
+            let d = outside(x, y, wide, tall, 3.5);
+            let hole = ((x + wide / 2.0).rem_euclid(pitch) - pitch / 2.0, y.abs() - (h + band) / 2.0);
+            let film = cover(d) * (1.0 - cover(outside(hole.0, hole.1, pitch * 0.5, band * 0.5, 1.0)));
+            let shadow = if d > 0.0 { 0.4 * (1.0 - d / SHADOW).max(0.0).powi(2) } else { 0.0 };
+            let alpha = film + (1.0 - film) * shadow;
+            let shown = cover(outside(x, y, w, h, 1.5));
+            let picture = self.at((x / w + 0.5) * W as f32, (y / h + 0.5) * H as f32);
+            let light = if alpha > 0.0 { film / alpha } else { 0.0 };
+            out.extend(picture.map(|v| ((245.0 + (v - 245.0) * shown) * light) as u8));
+            out.push((alpha * 255.0) as u8);
+        }
+        Bitmap::from_rgba(n as u32, n as u32, out)
+    }
+}
+
 /// The moments of a clip of `secs` its face is chosen from: the last ones, which are what it was
 /// saved for.
 pub fn moments(secs: f64) -> Vec<f64> {
@@ -324,6 +398,19 @@ pub mod tests {
         // Without colours there is nothing else to show.
         assert_eq!(Yuv::new(&all[..8], (4, 2)).unwrap().at(0.0, 0.0, 2.0, true), [108; 3]);
         assert!(Yuv::new(&all[..9], (4, 2)).is_none() && Yuv::new(&all[..7], (4, 2)).is_none());
+    }
+
+    #[test]
+    fn a_scrap_is_turned_whole() {
+        let scrap = Scrap::new(&[scene(0.0)], 0, false).unwrap();
+        for angle in [0.0, 0.7, -3.0] {
+            let side = Scrap::side((72.0, 40.0), 6.0, 1.5);
+            let picture = scrap.turned((72.0, 40.0), 6.0, angle, side, (side as f32 / 2.0 + 0.4, side as f32 / 2.0), 1.5).unwrap();
+            // Its corners are inside of the square, whichever way it is turned.
+            assert!(side as f32 > 76f32.hypot(52.0) * 1.5, "{angle}");
+            assert_eq!(picture.size(), (side as u32, side as u32));
+        }
+        assert!(Scrap::new(&[], 0, false).is_none());
     }
 
     #[test]

@@ -145,6 +145,25 @@ pub fn film(p: &mut Painter<'_>, at: Rect, band: f32, (left, right): (f32, f32),
     }
 }
 
+/// The edges of a piece of film cut out of a longer one, around the pictures in its middle.
+pub fn edges(p: &mut Painter<'_>, band: f32, lit: bool, under: Color) {
+    let (w, h) = p.size();
+    let mut holes = Path::new();
+    for y in [0.0, h - band] {
+        p.rect(Rect::new(0.0, y, w, band), if lit { WHITE } else { PICKED });
+        // From the right, where the film stays as it gets shorter.
+        let mut x = w - HOLES / 2.0;
+        while x > 2.0 {
+            holes.rounded_rect(Rect::new(x - 2.0, y + band * 0.23, 4.0, band * 0.54), 1.0);
+            x -= HOLES;
+        }
+    }
+    p.fill_path(&holes, FillRule::NonZero, under);
+    if !lit {
+        p.rect(Rect::new(0.0, band, w, h - 2.0 * band), BLACK.alpha(0.68));
+    }
+}
+
 /// A piece of blank film as long as `part` of its place, for one of several amounts.
 pub fn footage(ui: &mut Ui<'_>, part: f32) {
     ui.canvas(Sizing::FILL, 14).pointer_events_none().paint(|p| {

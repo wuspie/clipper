@@ -749,15 +749,15 @@ mod tests {
         take("e", 30, &|_, ctx| ctx.input.push_key(Key::Down));
         // Dragged from where the start is to the middle.
         take("h", 24, &|_, ctx| {
-            ctx.input.pointer = Some((325.0, 130.0));
+            ctx.input.pointer = Some((popup::BESIDE + 325.0, popup::OVER + 130.0));
             (ctx.input.pressed, ctx.input.down) = (true, true);
         });
         take("i", 30, &|_, ctx| {
             ctx.input.pressed = false;
-            ctx.input.pointer = Some((450.0, 130.0));
+            ctx.input.pointer = Some((popup::BESIDE + 450.0, popup::OVER + 130.0));
         });
         take("j", 14, &|_, ctx| (ctx.input.released, ctx.input.down) = (true, false));
-        take("k", 8, &|_, ctx| ctx.input.pointer = Some((MARGIN_LEFT + 170.0 / 300.0 * 640.0, 130.0)));
+        take("k", 8, &|_, ctx| ctx.input.pointer = Some((popup::BESIDE + MARGIN_LEFT + 170.0 / 300.0 * 640.0, popup::OVER + 130.0)));
         take("f", 24, &|p, _| p.leave());
         take("g", 20, &|p, _| p.finish("Сохранено · 2:46 · 84.2 МБ".into(), Level::Good));
         take("l", 40, &|p, _| p.finish(t::not_saved(t::mark_gone()), Level::Bad));

@@ -696,7 +696,7 @@ impl Clipper {
     fn toast_ui(&mut self, ui: &mut Ui<'_>) {
         let Some(t) = &mut self.toast else { return ui.close_window() };
         if !t.placed {
-            popup::place(ui, t.monitor, popup::TOAST, 0.03);
+            popup::place(ui, t.monitor, popup::TOAST, 0.03, 0.0);
             t.placed = true;
         }
         let left = t.until.saturating_duration_since(Instant::now());
@@ -734,6 +734,12 @@ impl App for Clipper {
         } else if let Some(p) = self.leaving.as_mut().filter(|p| popup::window(p.id) == window) {
             if p.show(ui).is_some() {
                 self.leaving = None;
+                ui.close_window();
+            } else if p.lets_go(ui) {
+                ui.open_window(popup::falling_window(p.id), popup::falling_options());
+            }
+        } else if let Some(p) = self.leaving.as_mut().filter(|p| popup::falling_window(p.id) == window) {
+            if p.fall(ui) {
                 ui.close_window();
             }
         } else if let Some(m) = self.menu.as_mut().filter(|m| menu::window(m.id) == window) {
