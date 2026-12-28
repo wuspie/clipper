@@ -191,14 +191,17 @@ pub fn nearest(frames: &[Frame], ago: f64) -> Option<usize> {
 
 /// One of `frames` to look at closely, as bright as it is in the strip.
 pub fn large(frames: &[Frame], which: usize, color: bool) -> Option<Bitmap> {
-    picture(frames, COMES, &frames.get(which)?.large, color)
+    picture(frames, COMES, &frames.get(which)?.large, CORNERS, color)
 }
 
-/// A picture of any size, as bright as `frames` are in their strip.
-pub fn picture(frames: &[Frame], size: (usize, usize), all: &[u8], color: bool) -> Option<Bitmap> {
+/// Of the corners of a large picture, in its pixels.
+const CORNERS: f32 = 12.0;
+
+/// A picture of any size with corners of `radius`, as bright as `frames` are in their strip.
+pub fn picture(frames: &[Frame], size: (usize, usize), all: &[u8], radius: f32, color: bool) -> Option<Bitmap> {
     let picture = Yuv::new(all, size)?;
     let gain = if frames.is_empty() { gain(std::iter::once(picture.bright)) } else { gain(frames.iter().map(Frame::bright)) };
-    bitmap(size.0, size.1, 12.0, |x, y| picture.at(x as f32, y as f32, gain, color))
+    bitmap(size.0, size.1, radius, |x, y| picture.at(x as f32, y as f32, gain, color))
 }
 
 /// The moments of a clip of `secs` its face is chosen from: the last ones, which are what it was
@@ -255,7 +258,7 @@ pub fn load_face(path: &Path, color: bool) -> Option<Bitmap> {
 
 /// The same picture as large as it is kept, and as bright.
 pub fn load_large(path: &Path, color: bool) -> Option<Bitmap> {
-    fs::read(face_file(path)).ok().and_then(|face| picture(&[], FACE, &face, color))
+    fs::read(face_file(path)).ok().and_then(|face| picture(&[], FACE, &face, CORNERS, color))
 }
 
 #[cfg(test)]

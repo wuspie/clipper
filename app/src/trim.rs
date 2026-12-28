@@ -21,8 +21,11 @@ const DIALOG: &str = "trim";
 /// The strip of pictures. The grips are beside it.
 const HEIGHT: f32 = 40.0;
 const OUT: f32 = 4.0;
-/// The picture at the grip moved last, and how many times finer it is decoded.
-const LARGE: (f32, f32) = (384.0, 216.0);
+/// The picture at the grip moved last, from one edge of the dialog to the other, and how many times
+/// finer it is decoded.
+const LARGE: (f32, f32) = (512.0, 288.0);
+/// What the dialog leaves empty at its edges.
+const PADDING: f32 = 20.0;
 const FINE: f32 = 1.5;
 const SHORTEST: f64 = 1.0;
 /// Less than a frame: what is shown at the end is the last frame that stays.
@@ -229,22 +232,20 @@ impl Trim {
             (self.frames, self.strip) = (frames, None);
         }
         if let Some((size, yuv)) = self.reader.take_large() {
-            self.large = film::picture(&self.frames, size, &yuv, self.color);
+            self.large = film::picture(&self.frames, size, &yuv, 0.0, self.color);
         }
         if self.reader.failed() && self.large.is_none() {
             ui.text(t::no_frames()).text_sm().muted();
             return;
         }
         let name = if self.end { t::last_frame() } else { t::first_frame() };
-        ui.row().w_fill().justify_center().children(|ui| {
-            // Its place is kept while the picture is on its way.
-            ui.stack().size(LARGE.0, LARGE.1).bg(RAISED).rounded(8).children(|ui| {
-                let Some(large) = &self.large else { return };
-                ui.image(large).size(LARGE.0, LARGE.1).alt(name);
-                ui.row().fill().items_end().p(8).children(|ui| {
-                    ui.row().h(22).px(8).items_center().bg(BLACK.alpha(0.78)).rounded(7).children(|ui| {
-                        ui.text(name).text_size(13).font_semibold();
-                    });
+        // Its place is kept while the picture is on its way.
+        ui.stack().size(LARGE.0, LARGE.1).mx(-PADDING).bg(RAISED).children(|ui| {
+            let Some(large) = &self.large else { return };
+            ui.image(large).size(LARGE.0, LARGE.1).alt(name);
+            ui.row().fill().items_end().px(PADDING).py(12).children(|ui| {
+                ui.row().h(22).px(8).items_center().bg(BLACK.alpha(0.78)).rounded(7).children(|ui| {
+                    ui.text(name).text_size(13).font_semibold();
                 });
             });
         });
@@ -635,8 +636,8 @@ pub mod tests {
         crate::mp4::tests::sample_file(&path, 60);
         let movie = Movie::open(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        let large = (!frames.is_empty()).then(|| (0..576 * 324).map(|i| (i / 576 * 200 / 324 + i % 576 / 12) as u8).chain((0..576 * 324 / 2).map(|i| (100 + i % 288 / 5) as u8)).collect());
-        let reader = Reader::still((576, 324), large, frames);
+        let large = (!frames.is_empty()).then(|| (0..768 * 432).map(|i| (i / 768 * 200 / 432 + i % 768 / 12) as u8).chain((0..768 * 432 / 2).map(|i| (100 + i % 384 / 5) as u8)).collect());
+        let reader = Reader::still((768, 432), large, frames);
         let loading = Arc::default();
         Trim { path, loading, to: 48.0, from: 14.0, movie: Some(Arc::new(movie)), reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, color, end, grip: None, working: false, let_go: false, error: None }
     }
@@ -650,7 +651,7 @@ pub mod tests {
         let [clip, out] = ["CLIP", "OUT"].map(|v| PathBuf::from(std::env::var(v).unwrap()));
         let movie = Movie::open(&clip).unwrap();
         let mut source = Source::start(&clip).unwrap();
-        let size = (576, 324);
+        let size = (768, 432);
         // Forth and back, at keyframes and just before them.
         let key = movie.keys[movie.keys.len() / 2];
         for (i, at) in [0.0, key, key - BEFORE, key + 1.0, key + 1.5, movie.secs - BEFORE, 1.0].into_iter().enumerate() {

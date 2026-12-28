@@ -1528,7 +1528,7 @@ mod tests {
         let c = clip(Path::new("0.mp4"), "Клатч", &[], &["Roblox"], 30.0);
         app.clips = vec![c];
         app.panel.page = Page::Clips;
-        app.library.faces.insert("0.mp4".into(), film::picture(&[], (4, 4), &[90; 16], false));
+        app.library.faces.insert("0.mp4".into(), film::picture(&[], (4, 4), &[90; 16], 0.0, false));
         let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0).motion(true), Host(app));
         let small = h.get(Role::Image, "Кадр клипа").rect();
         assert_eq!((small.w, small.h), SMALL);
