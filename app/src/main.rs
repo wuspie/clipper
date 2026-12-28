@@ -39,9 +39,10 @@ use serde_json::json;
 
 use config::{Clip, Config, Rule};
 use detect::{Game, Seen, WindowInfo};
+use doctor::Level;
 use menu::{Menu, Pick};
 use popup::{Outcome, Popup};
-use recorder::{Event, Recorder, Segment, Status};
+use recorder::{Elsewhere, Event, Recorder, Segment, Status};
 use text as t;
 
 const ID: &str = "io.github.clipper.app";
@@ -81,7 +82,7 @@ struct Pending {
 
 struct Toast {
     text: String,
-    bad: bool,
+    level: Level,
     until: Instant,
     monitor: [i32; 4],
     placed: bool,
@@ -360,10 +361,10 @@ impl Clipper {
     }
 
     /// Says how saving the clip `id` went, in its own window if that is still there.
-    fn finish(&mut self, id: u64, text: String, bad: bool) {
+    fn finish(&mut self, id: u64, text: String, level: Level) {
         match self.leaving.as_mut().filter(|p| p.id == id) {
-            Some(p) => p.finish(text, bad),
-            None => self.notify(text, bad),
+            Some(p) => p.finish(text, level),
+            None => self.notify(text, level),
         }
     }
 
@@ -385,7 +386,7 @@ impl Clipper {
         self.quick_at = Some(Instant::now());
         let id = self.new_id();
         if !self.send(json!({ "cmd": "mark", "id": id })) {
-            self.notify(t::not_saved(t::not_running()), true);
+            self.notify(t::not_saved(t::not_running()), Level::Bad);
             return;
         }
         let suggested = self.game.as_ref().map_or("Desktop".to_owned(), |g| g.name.clone());
@@ -400,9 +401,9 @@ impl Clipper {
         let path = self.clip_path(&sources, &q.suggested, "");
         // First, as the answer may be that there is no recorder any more.
         self.pending.insert(id, Pending { title: String::new(), tags: vec![clips::INBOX.into()], sources, asked: secs, test: false });
-        if !self.send(json!({ "cmd": "save", "id": id, "secs": secs, "path": path })) {
+        if !self.send(json!({ "cmd": "save", "id": id, "secs": secs, "path": path, "spare": self.config().other_disks })) {
             self.pending.remove(&id);
-            self.notify(t::not_saved(t::not_running()), true);
+            self.notify(t::not_saved(t::not_running()), Level::Bad);
         }
     }
 
@@ -411,21 +412,21 @@ impl Clipper {
         let secs = p.secs(&parsed);
         let sources = p.marked.as_ref().map(|m| popup::sources(&m.1, secs)).unwrap_or_default();
         let path = self.clip_path(&sources, &p.suggested, &parsed.title);
-        let sent = self.send(json!({ "cmd": "save", "id": p.id, "secs": secs, "path": path }));
+        let sent = self.send(json!({ "cmd": "save", "id": p.id, "secs": secs, "path": path, "spare": self.config().other_disks }));
         let tags = parsed.tags.into_iter().map(|t| t.0).collect();
         p.leave();
         if sent && !p.dead {
             self.pending.insert(p.id, Pending { title: parsed.title, tags, sources, asked: secs, test: false });
         } else {
-            p.finish(t::not_saved(t::not_running()), true);
+            p.finish(t::not_saved(t::not_running()), Level::Bad);
         }
         self.leaving = Some(p);
     }
 
-    fn notify(&mut self, text: String, bad: bool) {
+    fn notify(&mut self, text: String, level: Level) {
         let monitor = system::monitor_of(system::front_window());
-        let until = Instant::now() + Duration::from_millis(if bad { 6000 } else { 2200 });
-        self.toast = Some(Toast { text, bad, until, monitor, placed: false });
+        let until = Instant::now() + Duration::from_millis(if level == Level::Good { 2200 } else { 6000 });
+        self.toast = Some(Toast { text, level, until, monitor, placed: false });
     }
 
     pub fn run_test(&mut self) {
@@ -448,7 +449,7 @@ impl Clipper {
             Event::Ready { monitors, microphones, failed_encoders } => {
                 self.fatal = None;
                 if update::works(&config::base()) {
-                    self.notify(t::updated_to(update::VERSION), false);
+                    self.notify(t::updated_to(update::VERSION), Level::Good);
                     std::thread::spawn(|| update::clean(&config::base()));
                 }
                 (self.monitors, self.microphones, self.failed_encoders) = (monitors, microphones, failed_encoders);
@@ -484,7 +485,7 @@ impl Clipper {
                     None => self.write_quick(id),
                 }
             }
-            Event::Saved { id, path, secs, bytes } => {
+            Event::Saved { id, path, secs, bytes, elsewhere } => {
                 let Some(p) = self.pending.remove(&id) else { return };
                 if p.test {
                     self.test = Some(match config::inspect_mp4(&path) {
@@ -499,9 +500,17 @@ impl Clipper {
                 // not told to be as long as asked for.
                 let asked = Some(p.asked).filter(|asked| secs > asked - 0.5);
                 let clip = Clip { path, title: p.title, tags: p.tags, sources: p.sources, secs, asked, bytes, time: system::local_time(), ..Clip::default() };
-                self.finish(id, t::saved(nlu::clock_text(clip.length()), bytes as f64 / 1048576.0), false);
+                let time = nlu::clock_text(clip.length());
+                // Above the folder of the game.
+                let folder = clip.path.ancestors().nth(2).unwrap_or(&clip.path).display();
+                let (text, level) = match elsewhere {
+                    None => (t::saved(time, bytes as f64 / 1048576.0), Level::Good),
+                    Some(Elsewhere::Full) => (t::saved_full(folder, time), Level::Warning),
+                    Some(Elsewhere::Failed) => (t::saved_elsewhere(folder, time), Level::Warning),
+                };
+                self.finish(id, text, level);
                 if let Err(e) = config::add_clip(&clip) {
-                    self.notify(t::not_listed(e), true);
+                    self.notify(t::not_listed(e), Level::Bad);
                 }
                 self.new_face(&clip.path, clip.secs);
                 self.clips.push(clip);
@@ -510,7 +519,7 @@ impl Clipper {
                 if self.pending.remove(&id).is_some_and(|p| p.test) {
                     self.test = Some(Err(t::told(&error)));
                 } else {
-                    self.finish(id, t::not_saved(t::told(&error)), true);
+                    self.finish(id, t::not_saved(t::told(&error)), Level::Bad);
                 }
             }
             Event::Fatal { error } => self.fatal = Some(error),
@@ -523,7 +532,7 @@ impl Clipper {
                 let lost = self.pending.drain().filter(|(_, p)| !p.test).map(|(id, _)| id);
                 let lost: Vec<u64> = lost.chain(self.quick.drain().map(|(id, _)| id)).collect();
                 for id in lost {
-                    self.finish(id, t::not_saved(t::restarted()), true);
+                    self.finish(id, t::not_saved(t::restarted()), Level::Bad);
                 }
             }
         }
@@ -581,7 +590,7 @@ impl Clipper {
             return ui.close_window();
         }
         ui.request_repaint_after(left);
-        popup::toast(ui, &t.text, t.bad);
+        popup::toast(ui, &t.text, t.level);
     }
 }
 
@@ -799,7 +808,7 @@ mod tests {
         assert_eq!(app.quick[&7].marked.as_ref().map(|m| m.0), Some(90.0));
         // There is no recorder here to write it.
         app.on_event(Event::Frames { id: 7, frames: Vec::new() });
-        assert!(app.quick.is_empty() && app.pending.is_empty() && app.toast.as_ref().is_some_and(|t| t.bad));
+        assert!(app.quick.is_empty() && app.pending.is_empty() && app.toast.as_ref().is_some_and(|t| t.level == Level::Bad));
 
         let path = app.clip_path(&["Desktop".into(), "Minecraft".into()], "Desktop", "");
         assert!(path.parent().is_some_and(|p| p.ends_with("Minecraft")) && path.to_string_lossy().ends_with(" Minecraft.mp4"));
@@ -809,7 +818,7 @@ mod tests {
         app.toast = None;
         app.quick.insert(8, Quick { suggested: "Desktop".into(), marked: None });
         app.on_event(Event::Stopped);
-        assert!(app.quick.is_empty() && app.toast.is_some_and(|t| t.bad));
+        assert!(app.quick.is_empty() && app.toast.is_some_and(|t| t.level == Level::Bad));
     }
 
     #[test]
@@ -819,10 +828,23 @@ mod tests {
         for (id, (asked, secs, told)) in [(300.0, 301.4, "5:00"), (300.0, 299.98, "5:00"), (300.0, 292.3, "4:52"), (300.0, 40.0, "0:40")].into_iter().enumerate() {
             let id = id as u64;
             app.pending.insert(id, Pending { title: String::new(), tags: Vec::new(), sources: Vec::new(), asked, test: false });
-            app.on_event(Event::Saved { id, path: std::env::temp_dir().join("clipper-none.mp4"), secs, bytes: 1 << 20 });
+            app.on_event(Event::Saved { id, path: std::env::temp_dir().join("clipper-none.mp4"), secs, bytes: 1 << 20, elsewhere: None });
             let clip = app.clips.last().unwrap();
             assert_eq!((clip.secs, nlu::clock_text(clip.length()).as_str()), (secs, told));
-            assert!(app.toast.as_ref().is_some_and(|t| !t.bad && t.text.contains(told)));
+            assert!(app.toast.as_ref().is_some_and(|t| t.level == Level::Good && t.text.contains(told)));
+        }
+        config::save_clips(&[]).unwrap();
+    }
+
+    #[test]
+    fn a_clip_on_another_disk_is_told_about() {
+        for (why, told) in [("full", "нет места"), ("failed", "не записать")] {
+            let mut app = Clipper::new(None, true);
+            app.pending.insert(7, Pending { title: String::new(), tags: Vec::new(), sources: Vec::new(), asked: 5.0, test: false });
+            let line = json!({ "ev": "saved", "id": 7, "path": r"Q:\Clipper\Minecraft\a.mp4", "secs": 5.0, "bytes": 1, "elsewhere": why });
+            app.on_event(serde_json::from_value(line).unwrap());
+            assert!(app.toast.as_ref().is_some_and(|t| t.level == Level::Warning && t.text.contains(told) && t.text.contains(r"Q:\Clipper ")));
+            assert!(app.clips.last().unwrap().path.starts_with(r"Q:\Clipper"));
         }
         config::save_clips(&[]).unwrap();
     }

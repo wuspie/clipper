@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::config::{Clip, base};
+use crate::doctor::Level;
 use crate::text as t;
 use crate::{Clipper, Message, system};
 
@@ -115,9 +116,9 @@ impl Clipper {
             Report::Ended(result) => {
                 self.shrink = None;
                 match result {
-                    Ok((path, ..)) if !system::copy_file(&path) => self.notify(t::clipboard_taken().into(), true),
-                    Ok((_, bytes, height)) => self.notify(t::shrunk(bytes as f64 / 1e6, height), false),
-                    Err(e) => self.notify(t::not_shrunk(e), true),
+                    Ok((path, ..)) if !system::copy_file(&path) => self.notify(t::clipboard_taken().into(), Level::Bad),
+                    Ok((_, bytes, height)) => self.notify(t::shrunk(bytes as f64 / 1e6, height), Level::Good),
+                    Err(e) => self.notify(t::not_shrunk(e), Level::Bad),
                 }
             }
         }
@@ -136,7 +137,7 @@ mod tests {
         app.on_shrunk(4, Report::Ended(Err("x".into())));
         assert!(app.shrink.as_ref().is_some_and(|s| s.percent == 40) && app.busy() && app.toast.is_none());
         app.on_shrunk(5, Report::Ended(Err(t::told("the clip is too long for this size"))));
-        assert!(app.shrink.is_none() && app.toast.is_some_and(|t| t.bad && t.text.contains("слишком длинный")));
+        assert!(app.shrink.is_none() && app.toast.is_some_and(|t| t.level == Level::Bad && t.text.contains("слишком длинный")));
     }
 
     #[test]

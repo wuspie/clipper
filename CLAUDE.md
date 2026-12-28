@@ -67,6 +67,9 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
 - **The length of a clip.** A file begins at a keyframe, so it is up to two seconds longer than asked for. The app tells
   what was asked for (`Clip::length`); only the details of a clip tell `secs`, the length of the file, which everything
   that works with the file goes by. A file that came out shorter has no `asked`.
+- **Other disks.** With `spare` in `save`, a clip that cannot be written to its folder goes to `Videos\Clipper` or to another
+  disk inside the computer, never to one connected by USB or over the network, and `elsewhere` in `saved` tells why. The
+  muxer of OBS ends without an error on a full disk, so `is_whole` in `recorder/src/places.rs` checks each file.
 - **Saved data.** `clipper.json` and `clips.jsonl` of older versions must still load. `Config` fills missing fields with
   defaults; `Clip` does not, and a line that cannot be read is dropped from the list, so a new field of `Clip` needs
   `#[serde(default)]`. Both keep in `rest` the fields they do not know and write them back, so that a file
@@ -140,6 +143,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `app/src/system.rs`: small calls to Windows (autostart, recycle bin, clipboard, disk space).
 - `recorder/src/main.rs`: libobs set up, scene and capture choice, encoders, marks, status, the command loop.
 - `recorder/src/buffer.rs`: the ring of encoded packets, cutting a clip, writing it through `obs-ffmpeg-mux.exe`.
+- `recorder/src/places.rs`: the folder a clip is written to, and other disks when it is full or out of reach.
 - `recorder/src/frames.rs`: `--frames`, decoding pictures of a saved clip with the FFmpeg of OBS.
 - `recorder/src/shrink.rs`: `--shrink`, encoding a small copy of a clip with the FFmpeg of OBS.
 - `recorder/src/ffi.rs`: the part of libobs the recorder uses, declared by hand.

@@ -61,8 +61,8 @@ pub fn toast_options() -> Options {
 /// The window after Enter.
 struct Leaving {
     since: Instant,
-    /// How saving went, whether badly, and when that was known.
-    result: Option<(String, bool, Instant)>,
+    /// How saving went, how well, and when that was known.
+    result: Option<(String, Level, Instant)>,
 }
 
 pub struct Popup {
@@ -200,9 +200,9 @@ impl Popup {
     }
 
     /// How saving went.
-    pub fn finish(&mut self, text: String, bad: bool) {
+    pub fn finish(&mut self, text: String, level: Level) {
         if let Some(l) = &mut self.leaving {
-            l.result = Some((text, bad, Instant::now()));
+            l.result = Some((text, level, Instant::now()));
         }
     }
 
@@ -237,9 +237,9 @@ impl Popup {
             // The game under it gets the mouse back at once.
             ui.set_click_through(true);
             shrink = part(l.since, SHRINK);
-            if let Some((_, bad, at)) = &l.result {
+            if let Some((_, level, at)) = &l.result {
                 // Not before it has become a note.
-                let hold = Duration::from_millis(if *bad { 5000 } else { 1500 });
+                let hold = Duration::from_millis(if *level == Level::Good { 1500 } else { 5000 });
                 let until = (*at).max(l.since + Duration::from_secs_f32(SHRINK)) + hold;
                 if now >= until {
                     fade = part(until, LEAVE);
@@ -284,7 +284,7 @@ impl Popup {
                 if let Some(l) = &self.leaving {
                     let light = Style::row().opacity(((shrink - 0.4) / 0.6).max(0.0));
                     ui.row().style(light).fill().px(14).gap(8).items_center().children(|ui| match &l.result {
-                        Some((text, bad, _)) => note_ui(ui, text, if *bad { Level::Bad } else { Level::Good }),
+                        Some((text, level, _)) => note_ui(ui, text, *level),
                         None => note_ui(ui, t::saving(), Level::Waiting),
                     });
                 }
@@ -535,11 +535,11 @@ fn note_ui(ui: &mut Ui<'_>, text: &str, level: Level) {
 }
 
 /// A note in a window of its own, for what no save window is there to say.
-pub fn toast(ui: &mut Ui<'_>, text: &str, bad: bool) {
+pub fn toast(ui: &mut Ui<'_>, text: &str, level: Level) {
     let size = note_size(text);
     ui.column().fill().pt(MARGIN).items_center().children(|ui| {
         ui.row().size(size.0, size.1).px(14).gap(8).items_center().bg(BLACK).border(1, look::LINE).rounded(16).shadow_lg().children(|ui| {
-            note_ui(ui, text, if bad { Level::Bad } else { Level::Good });
+            note_ui(ui, text, level);
         });
     });
 }
@@ -750,7 +750,7 @@ mod tests {
     fn leaves_with_a_note() {
         let mut h = host();
         h.app.0.leave();
-        h.app.0.finish("Сохранено".into(), false);
+        h.app.0.finish("Сохранено".into(), Level::Good);
         std::thread::sleep(Duration::from_millis(400));
         h.key(Key::Enter);
         assert!(h.find(cpui_test::Role::Label, "Сохранено").is_some());

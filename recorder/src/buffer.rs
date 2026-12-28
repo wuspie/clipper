@@ -203,6 +203,9 @@ pub fn write_file(path: &Path, s: &Streams, packets: &[Packet]) -> Result<(), St
     if !status.success() {
         return Err(format!("the muxer ended with an error: {status}"));
     }
+    if !crate::places::is_whole(path) {
+        return Err("writing was interrupted".into());
+    }
     Ok(())
 }
 

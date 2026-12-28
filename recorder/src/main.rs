@@ -3,6 +3,7 @@
 mod buffer;
 mod ffi;
 mod frames;
+mod places;
 mod shrink;
 
 use std::collections::HashMap;
@@ -27,7 +28,14 @@ enum Command {
     Scene { game: Option<Game> },
     /// Freezes what was recorded up to now under `id`.
     Mark { id: u64 },
-    Save { id: u64, secs: f64, path: PathBuf },
+    /// Writes the last `secs` of it to `path`, or with `spare` to another disk if that fails.
+    Save {
+        id: u64,
+        secs: f64,
+        path: PathBuf,
+        #[serde(default)]
+        spare: bool,
+    },
     Drop { id: u64 },
     /// Records black and silence, as while the session is locked.
     Pause { on: bool },
@@ -370,8 +378,8 @@ struct Mark {
     since: Instant,
     /// Nothing more is waited for.
     whole: bool,
-    /// How many seconds to write and where, once it is whole.
-    save: Option<(f64, PathBuf)>,
+    /// How many seconds to write, where, and whether another disk will do, once it is whole.
+    save: Option<(f64, PathBuf, bool)>,
 }
 
 /// How long the last pictures of a mark are waited for. The encoder is behind by less than a second,
@@ -593,31 +601,32 @@ impl Recorder {
         }
         let ready: Vec<u64> = self.marks.iter().filter(|(_, m)| m.whole && m.save.is_some()).map(|(id, _)| *id).collect();
         for id in ready {
-            if let Some(Mark { moment, save: Some((secs, path)), .. }) = self.marks.remove(&id) {
-                self.write(id, moment, secs, path);
+            if let Some(Mark { moment, save: Some((secs, path, spare)), .. }) = self.marks.remove(&id) {
+                self.write(id, moment, secs, path, spare);
             }
         }
     }
 
-    fn save(&mut self, id: u64, secs: f64, path: PathBuf) {
+    fn save(&mut self, id: u64, secs: f64, path: PathBuf, spare: bool) {
         match self.marks.get_mut(&id) {
-            Some(mark) => mark.save = Some((secs, path)),
+            Some(mark) => mark.save = Some((secs, path, spare)),
             None => emit(json!({ "ev": "save_failed", "id": id, "error": "the recording of this moment is already dropped" })),
         }
     }
 
-    fn write(&self, id: u64, moment: Moment, secs: f64, path: PathBuf) {
+    fn write(&self, id: u64, moment: Moment, secs: f64, path: PathBuf, spare: bool) {
         let streams = self.streams();
         std::thread::spawn(move || {
             let result = buffer::cut(&moment.packets, moment.until, (secs * 1e6) as i64)
                 .ok_or_else(|| "the buffer is empty".to_owned())
                 .and_then(|(packets, seconds)| {
-                    if let Some(dir) = path.parent() {
-                        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                    }
-                    buffer::write_file(&path, &streams?, &packets)?;
+                    let streams = streams?;
+                    // The index takes less than this for each packet.
+                    let bytes = packets.iter().map(|p| p.data.len() as u64 + 32).sum::<u64>() + (1 << 20);
+                    let spares = || if spare { places::spares(&path) } else { Vec::new() };
+                    let (path, elsewhere) = places::write(&path, bytes, spares, places::free_bytes, |path| buffer::write_file(path, &streams, &packets))?;
                     let bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-                    Ok(json!({ "ev": "saved", "id": id, "path": path, "secs": seconds, "bytes": bytes }))
+                    Ok(json!({ "ev": "saved", "id": id, "path": path, "secs": seconds, "bytes": bytes, "elsewhere": elsewhere }))
                 });
             emit(result.unwrap_or_else(|e| json!({ "ev": "save_failed", "id": id, "error": e })));
         });
@@ -902,7 +911,7 @@ fn main() {
         match commands.recv_timeout(Duration::from_millis(100)) {
             Ok(Command::Scene { game }) => rec.set_scene(game),
             Ok(Command::Mark { id }) => rec.mark(id),
-            Ok(Command::Save { id, secs, path }) => rec.save(id, secs, path),
+            Ok(Command::Save { id, secs, path, spare }) => rec.save(id, secs, path, spare),
             Ok(Command::Drop { id }) => drop(rec.marks.remove(&id)),
             Ok(Command::Pause { on }) => {
                 rec.paused = on;

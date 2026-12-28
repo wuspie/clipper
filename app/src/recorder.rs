@@ -39,6 +39,15 @@ pub struct Status {
     pub active: bool,
 }
 
+/// Why a clip is not in the folder it was meant for.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Elsewhere {
+    /// Its disk is full.
+    Full,
+    Failed,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum Event {
@@ -47,7 +56,13 @@ pub enum Event {
     Marked { id: u64, secs: f64, timeline: Vec<Segment> },
     /// Small pictures of the buffer: seconds before the mark, and the pixels in hexadecimal.
     Frames { id: u64, frames: Vec<(f64, String)> },
-    Saved { id: u64, path: std::path::PathBuf, secs: f64, bytes: u64 },
+    Saved {
+        id: u64,
+        path: std::path::PathBuf,
+        secs: f64,
+        bytes: u64,
+        elsewhere: Option<Elsewhere>,
+    },
     SaveFailed { id: u64, error: String },
     Fatal { error: String },
     BadCommand { error: String },

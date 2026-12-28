@@ -27,6 +27,8 @@ pub struct Config {
     /// Saves the whole buffer at once, without the window; empty for none.
     pub quick_hotkey: String,
     pub folder: PathBuf,
+    /// A clip that cannot be written there goes to another disk; else it is lost.
+    pub other_disks: bool,
     /// The most a copy for Discord may take, in millions of bytes.
     pub discord_mb: u32,
     /// Pictures along the buffer in the save window, and its start to drag; else a plain bar.
@@ -55,6 +57,7 @@ impl Default for Config {
             hotkey: "alt-f8".into(),
             quick_hotkey: "ctrl-f8".into(),
             folder: home.join("Videos").join("Clipper"),
+            other_disks: true,
             discord_mb: 20,
             film: true,
             buffer_secs: 300,
@@ -233,7 +236,7 @@ mod tests {
     fn old_settings_load_with_new_fields() {
         let c: Config = serde_json::from_str(r#"{"hotkey":"f8"}"#).unwrap();
         assert_eq!((c.hotkey.as_str(), c.buffer_secs), ("f8", 300));
-        assert_eq!(c.quick_hotkey, "ctrl-f8");
+        assert_eq!((c.quick_hotkey.as_str(), c.other_disks), ("ctrl-f8", true));
     }
 
     #[test]

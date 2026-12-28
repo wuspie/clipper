@@ -63,6 +63,8 @@ texts! {
     hotkey_taken(text, e): "{text} does not work, another program may be using it ({e})", "{text} не работает, возможно, занята другой программой ({e})", "{text} no funciona, puede que la use otro programa ({e})", "{text} não funciona, outro programa pode estar usando ({e})", "{text} funktioniert nicht, vielleicht nutzt es ein anderes Programm ({e})";
     saving: "Saving", "Сохраняю", "Guardando", "Salvando", "Speichere";
     saved(time, mb): "Saved · {time} · {mb:.1} MB", "Сохранено · {time} · {mb:.1} МБ", "Guardado · {time} · {mb:.1} MB", "Salvo · {time} · {mb:.1} MB", "Gespeichert · {time} · {mb:.1} MB";
+    saved_full(folder, time): "No room in the clip folder, saved to {folder} · {time}", "В папке клипов нет места, сохранено в {folder} · {time}", "No hay espacio en la carpeta de clips, guardado en {folder} · {time}", "Sem espaço na pasta dos clipes, salvo em {folder} · {time}", "Kein Platz im Clip-Ordner, gespeichert in {folder} · {time}";
+    saved_elsewhere(folder, time): "The clip folder cannot be written, saved to {folder} · {time}", "В папку клипов не записать, сохранено в {folder} · {time}", "No se puede escribir en la carpeta de clips, guardado en {folder} · {time}", "Não dá para gravar na pasta dos clipes, salvo em {folder} · {time}", "Clip-Ordner nicht beschreibbar, gespeichert in {folder} · {time}";
     not_saved(e): "Clip not saved: {e}", "Клип не сохранён: {e}", "Clip no guardado: {e}", "Clipe não salvo: {e}", "Clip nicht gespeichert: {e}";
     not_listed(e): "The clip is saved but did not get into the list: {e}", "Клип сохранён, но не попал в список: {e}", "El clip se guardó, pero no entró en la lista: {e}", "O clipe foi salvo, mas não entrou na lista: {e}", "Der Clip ist gespeichert, fehlt aber in der Liste: {e}";
     not_running: "the recorder is not running", "рекордер не запущен", "el grabador no está en marcha", "o gravador não está em execução", "der Rekorder läuft nicht";
@@ -174,6 +176,7 @@ texts! {
 texts! {
     mark_gone: "the recording of this moment is already dropped", "запись этого момента уже отброшена", "la grabación de este momento ya se descartó", "a gravação deste momento já foi descartada", "die Aufnahme dieses Moments ist schon verworfen";
     buffer_empty: "the buffer is empty", "буфер пуст", "el búfer está vacío", "o buffer está vazio", "der Puffer ist leer";
+    no_room: "there is no room on the disk", "на диске нет места", "no hay espacio en el disco", "não há espaço no disco", "auf der Festplatte ist kein Platz";
     no_header: "the encoder gave no header", "кодировщик не дал заголовок", "el codificador no dio la cabecera", "o codificador não forneceu o cabeçalho", "der Encoder lieferte keinen Header";
     wrong_place: "the recorder is in a wrong folder", "неверное расположение рекордера", "el grabador está en una carpeta incorrecta", "o gravador está na pasta errada", "der Rekorder liegt im falschen Ordner";
     no_libobs: "libobs did not start", "libobs не запустился", "libobs no arrancó", "libobs não iniciou", "libobs ist nicht gestartet";
@@ -196,6 +199,7 @@ pub fn told(error: &str) -> String {
     let what = match what {
         "the recording of this moment is already dropped" => mark_gone(),
         "the buffer is empty" => buffer_empty(),
+        "there is no room on the disk" => no_room(),
         "the encoder gave no header" => no_header(),
         "the recorder is in a wrong folder" => wrong_place(),
         "libobs did not start" => no_libobs(),
@@ -227,6 +231,8 @@ texts! {
     discord_size: "Size for Discord", "Размер для Discord", "Tamaño para Discord", "Tamanho para o Discord", "Größe für Discord";
     discord_size_about: "Without Nitro 20 MB can be sent", "Без Nitro можно отправить 20 МБ", "Sin Nitro se pueden enviar 20 MB", "Sem o Nitro dá para enviar 20 MB", "Ohne Nitro gehen 20 MB";
     folder_about: "Each game gets a folder in it", "Внутри будет папка на каждую игру", "Dentro habrá una carpeta por juego", "Dentro haverá uma pasta por jogo", "Darin bekommt jedes Spiel einen Ordner";
+    other_disks: "Use other disks", "Запасные диски", "Usar otros discos", "Usar outros discos", "Andere Laufwerke nutzen";
+    other_disks_about: "If the folder is full or out of reach. Otherwise the clip is lost", "Если в папке нет места или она недоступна. Иначе клип пропадёт", "Si la carpeta está llena o no disponible. Si no, el clip se pierde", "Se a pasta estiver cheia ou inacessível. Senão, o clipe se perde", "Wenn der Ordner voll oder nicht erreichbar ist. Sonst geht der Clip verloren";
     choose: "Choose", "Выбрать", "Elegir", "Escolher", "Auswählen";
     buffer_length: "Buffer length", "Длина буфера", "Duración del búfer", "Duração do buffer", "Länge des Puffers";
     buffer_length_about: "There is no going back further than this", "Дальше этого назад вернуться нельзя", "No se puede volver más atrás", "Não dá para voltar além disso", "Weiter zurück geht es nicht";
@@ -398,9 +404,9 @@ mod tests {
     /// only this keeps the two together.
     #[test]
     fn errors_of_the_recorder_are_known() {
-        let sources = concat!(include_str!("../../recorder/src/main.rs"), include_str!("../../recorder/src/buffer.rs"), include_str!("../../recorder/src/shrink.rs"));
+        let sources = concat!(include_str!("../../recorder/src/main.rs"), include_str!("../../recorder/src/buffer.rs"), include_str!("../../recorder/src/places.rs"), include_str!("../../recorder/src/shrink.rs"));
         lang::choose("en");
-        let all = [mark_gone, buffer_empty, no_header, wrong_place, no_libobs, no_video, no_audio, no_screen, no_encoder, encoder_stopped, writing_broke, muxer_failed, too_long, clip_unread, copy_unwritten, no_h264];
+        let all = [mark_gone, buffer_empty, no_room, no_header, wrong_place, no_libobs, no_video, no_audio, no_screen, no_encoder, encoder_stopped, writing_broke, muxer_failed, too_long, clip_unread, copy_unwritten, no_h264];
         let english = all.map(|f| f());
         for e in english {
             assert!(sources.contains(e), "{e}");

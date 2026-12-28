@@ -319,6 +319,12 @@ impl Clipper {
                             ui.show_file_dialog("folder", FileDialog::open_folder());
                         }
                     });
+                    setting(ui, false, t::other_disks(), t::other_disks_about(), |ui| {
+                        ui.spacer();
+                        ui.row().translate(8, 0).children(|ui| {
+                            ui.switch(&mut p.draft.other_disks, "").aria_label(t::other_disks());
+                        });
+                    });
                 });
                 group(ui, t::buffer(), |ui| {
                     setting(ui, true, t::buffer_length(), t::buffer_length_about(), |ui| {
@@ -670,7 +676,7 @@ mod tests {
         lang::choose(&tag);
         enum Screen {
             Popup(Popup),
-            Toast(String, bool),
+            Toast(String, Level),
             Menu(Menu),
             Panel(Box<Clipper>),
         }
@@ -678,7 +684,7 @@ mod tests {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 match self {
                     Screen::Popup(p) => drop(p.show(ui)),
-                    Screen::Toast(text, bad) => popup::toast(ui, text, *bad),
+                    Screen::Toast(text, level) => popup::toast(ui, text, *level),
                     Screen::Menu(m) => _ = m.show(ui),
                     Screen::Panel(app) => app.panel_ui(ui),
                 }
@@ -751,8 +757,8 @@ mod tests {
         take("j", 14, &|_, ctx| (ctx.input.released, ctx.input.down) = (true, false));
         take("k", 8, &|_, ctx| ctx.input.pointer = Some((MARGIN_LEFT + 170.0 / 300.0 * 640.0, 130.0)));
         take("f", 24, &|p, _| p.leave());
-        take("g", 20, &|p, _| p.finish("Сохранено · 2:46 · 84.2 МБ".into(), false));
-        take("l", 40, &|p, _| p.finish(t::not_saved(t::mark_gone()), true));
+        take("g", 20, &|p, _| p.finish("Сохранено · 2:46 · 84.2 МБ".into(), Level::Good));
+        take("l", 40, &|p, _| p.finish(t::not_saved(t::mark_gone()), Level::Bad));
         let mut p = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], false);
         p.marked = Some((300.0, timeline.clone()));
         p.set_frames(frames.clone());
@@ -761,11 +767,12 @@ mod tests {
             let menu = Menu::new(1, (0, 0), keys.into(), (name == "tray-wide").then_some(2));
             draw(name, menu.options().size, &mut Screen::Menu(menu.example()));
         }
-        draw("toast", popup::TOAST, &mut Screen::Toast(t::saved("3:01", 84.2), false));
-        draw("toast-shrunk", popup::TOAST, &mut Screen::Toast(t::shrunk(18.7, 720), false));
-        draw("toast-bad", popup::TOAST, &mut Screen::Toast(t::not_saved(t::not_running()), true));
-        draw("toast-gone", popup::TOAST, &mut Screen::Toast(t::not_saved(t::mark_gone()), true));
-        draw("toast-list", popup::TOAST, &mut Screen::Toast(t::not_listed(std::io::Error::from_raw_os_error(5)), true));
+        draw("toast", popup::TOAST, &mut Screen::Toast(t::saved("3:01", 84.2), Level::Good));
+        draw("toast-shrunk", popup::TOAST, &mut Screen::Toast(t::shrunk(18.7, 720), Level::Good));
+        draw("toast-bad", popup::TOAST, &mut Screen::Toast(t::not_saved(t::not_running()), Level::Bad));
+        draw("toast-elsewhere", popup::TOAST, &mut Screen::Toast(t::saved_full(r"D:\Clipper", "2:46"), Level::Warning));
+        draw("toast-gone", popup::TOAST, &mut Screen::Toast(t::not_saved(t::mark_gone()), Level::Bad));
+        draw("toast-list", popup::TOAST, &mut Screen::Toast(t::not_listed(std::io::Error::from_raw_os_error(5)), Level::Bad));
 
         let mut app = Clipper::new(None, true);
         lang::choose(&tag);
@@ -848,7 +855,7 @@ mod tests {
                     }
                     let mut target = cpui::Offscreen::with_fonts(760.0, 720.0, 1.5, &look::fonts()).unwrap();
                     let mut ctx = cpui::Context::new(look::theme());
-                    let mut opened = Opened(std::mem::replace(&mut screen, Screen::Toast(String::new(), false)));
+                    let mut opened = Opened(std::mem::replace(&mut screen, Screen::Toast(String::new(), Level::Good)));
                     for _ in 0..12 {
                         ctx.frame(&mut target, &mut opened);
                         std::thread::sleep(Duration::from_millis(30));
