@@ -1979,9 +1979,9 @@ mod tests {
         let path = Path::new(r"Q:\Игра\a.mp4");
         app.clips = vec![clip(path, "Клатч", &["ace"], &["Roblox"], 30.0), clip(Path::new("b.mp4"), "Другой", &[], &["Roblox"], 30.0)];
         app.panel.page = Page::Clips;
-        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
         // Nothing is looked for meanwhile: what is found is put here.
-        h.app.0.library.busy.store(true, Ordering::Release);
+        app.library.busy.store(true, Ordering::Release);
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
         h.click(Role::Button, "Корзина");
         h.frame();
         assert!(h.app.0.library.in_bin && h.find(Role::Label, "В корзине нет клипов").is_none());

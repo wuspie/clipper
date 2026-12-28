@@ -590,6 +590,18 @@ pub mod tests {
         panic!("it takes too long");
     }
 
+    /// Removes a folder of clips. The process that decodes pictures may have one open for a moment,
+    /// also when the dialog is closed.
+    fn remove(dir: &Path) {
+        for _ in 0..200 {
+            if std::fs::remove_dir_all(dir).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_clip_is_trimmed_into_another() {
         let dir = std::env::temp_dir().join(format!("clipper-trim-{}", std::process::id()));
@@ -677,7 +689,7 @@ pub mod tests {
         wait(&mut h, |a| a.library.trim.as_ref().is_some_and(|t| t.error.is_some()));
         h.click(Role::Button, "Отмена");
         assert!(h.app.0.library.trim.is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -724,7 +736,7 @@ pub mod tests {
         let done = replace(&Movie::open(&path).unwrap(), &app.clips[1].clone(), 0.0, 4.0, |_| false).unwrap();
         app.on_trimmed(&path, Ok(done));
         assert!(app.panel.error.as_ref().is_some_and(|e| e.contains("(3).mp4")) && app.clips.len() == 3 && files() == 3);
-        std::fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
