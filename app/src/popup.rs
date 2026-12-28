@@ -12,6 +12,7 @@ use crate::look::{self, BLACK, DIM, HANDLE, RAISED, SOFT, STRONG, WHITE};
 use crate::nlu::{self, Parsed};
 use crate::recorder::Segment;
 use crate::roll::Rolling;
+use crate::stock::Stock;
 use crate::text as t;
 
 /// Room around the card for its shadow, inside the window.
@@ -144,8 +145,8 @@ pub struct Popup {
     strip: Option<Bitmap>,
     /// Whether to show them, or a plain bar.
     film: bool,
-    /// Whether they are in colour.
-    color: bool,
+    /// The film they are shown on.
+    stock: Stock,
     /// The middle of the grip in the strip, whether it is held, and by which point from the cut.
     handle: f32,
     dragging: bool,
@@ -281,7 +282,7 @@ pub fn ease_out(t: f32) -> f32 {
 }
 
 impl Popup {
-    pub fn new(id: u64, suggested: String, buffer_secs: f64, monitor: [i32; 4], film: bool, color: bool) -> Popup {
+    pub fn new(id: u64, suggested: String, buffer_secs: f64, monitor: [i32; 4], film: bool, stock: Stock) -> Popup {
         Popup {
             id,
             text: suggested.clone(),
@@ -297,7 +298,7 @@ impl Popup {
             frames: Vec::new(),
             strip: None,
             film,
-            color,
+            stock,
             handle: 0.0,
             dragging: false,
             grip: None,
@@ -347,7 +348,7 @@ impl Popup {
 
     pub fn set_frames(&mut self, frames: Vec<Frame>) {
         let secs = self.marked.as_ref().map_or(0.0, |m| m.0);
-        self.strip = film::strip(&frames, secs, STRIP.0, STRIP.1, self.color);
+        self.strip = film::strip(&frames, secs, STRIP.0, STRIP.1, self.stock);
         self.frames = frames;
     }
 
@@ -357,7 +358,7 @@ impl Popup {
         if self.film && self.strip.is_some() && self.lies.is_some() {
             // The one at the end of the strip.
             let ago = self.marked.as_ref().map_or(0.0, |m| m.0) * 0.5 / film::cells(STRIP.0, STRIP.1) as f64;
-            self.scrap = film::nearest(&self.frames, ago).and_then(|i| Scrap::new(&self.frames, i, self.color));
+            self.scrap = film::nearest(&self.frames, ago).and_then(|i| Scrap::new(&self.frames, i, self.stock));
         }
         self.leaving = Some(Leaving { since: Instant::now(), result: None });
     }
@@ -779,7 +780,7 @@ impl Popup {
         if let Some(i) = film::nearest(&self.frames, secs)
             && self.large.as_ref().is_none_or(|l| l.0 != i)
         {
-            self.large = film::large(&self.frames, i, self.color).map(|b| (i, b));
+            self.large = film::large(&self.frames, i, self.stock).map(|b| (i, b));
         }
         let Some((_, large)) = &self.large else { return };
         // It grows out of the handle.
@@ -913,7 +914,7 @@ mod tests {
     }
 
     fn host() -> cpui_test::Harness<Host> {
-        let mut popup = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], true, false);
+        let mut popup = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], true, Stock::Grey);
         popup.marked = Some((300.0, vec![seg("Desktop", 300.0, 100.0), seg("Lethal Company", 100.0, 0.0)]));
         popup.tags = vec!["ace".into(), "смешное".into(), "смех".into()];
         cpui_test::Harness::with(cpui_test::Setup::new().size(SIZE.0 + 2.0 * BESIDE, OVER + SIZE.1 + UNDER), Host(popup, None))

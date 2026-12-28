@@ -2,14 +2,15 @@
 //! the face of each clip: one picture out of its file, shown small in the list and large when the
 //! clip is unfolded.
 //!
-//! All of them come and are kept in YUV 4:2:0, as `recorder/src/frames.rs` tells, so whether they are
-//! shown in colour is chosen each time they are drawn.
+//! All of them come and are kept in YUV 4:2:0, as `recorder/src/frames.rs` tells, so the film they are
+//! shown on is chosen each time they are drawn.
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use cpui::Bitmap;
 
 use crate::config::base;
+use crate::stock::Stock;
 
 const W: usize = 128;
 const H: usize = 72;
@@ -53,14 +54,15 @@ impl<'a> Yuv<'a> {
     }
 
     /// Red, green and blue at a place that may be between pixels, `gain` times brighter.
-    fn at(&self, x: f32, y: f32, gain: f32, color: bool) -> [u8; 3] {
+    fn at(&self, x: f32, y: f32, gain: f32, stock: Stock) -> [u8; 3] {
         let (w, h) = self.size;
         let bright = between(self.bright, (w, h), x, y);
-        let Some((blue, red)) = self.color.filter(|_| color) else { return [(bright * gain) as u8; 3] };
+        // Without colours there is nothing but the brightness to go by.
+        let Some((blue, red)) = self.color.filter(|_| stock.needs_color()) else { return stock.show(bright * gain, [bright * gain; 3]) };
         // Each pixel of these is in the middle of four.
         let of = |plane: &[u8]| between(plane, (w / 2, h / 2), x / 2.0 - 0.25, y / 2.0 - 0.25) - 128.0;
         let (blue, red) = (of(blue), of(red));
-        [bright + 1.5748 * red, bright - 0.1873 * blue - 0.4681 * red, bright + 1.8556 * blue].map(|v| (v * gain) as u8)
+        stock.show(bright * gain, [bright + 1.5748 * red, bright - 0.1873 * blue - 0.4681 * red, bright + 1.8556 * blue].map(|v| v * gain))
     }
 }
 
@@ -163,7 +165,7 @@ pub fn cells(w: f32, h: f32) -> usize {
 
 /// The buffer as a strip of pictures with dark lines between them, its start on the left, for a
 /// place `w` by `h`.
-pub fn strip(frames: &[Frame], secs: f64, w: f32, h: f32, color: bool) -> Option<Bitmap> {
+pub fn strip(frames: &[Frame], secs: f64, w: f32, h: f32, stock: Stock) -> Option<Bitmap> {
     if frames.is_empty() || secs <= 0.0 {
         return None;
     }
@@ -185,7 +187,7 @@ pub fn strip(frames: &[Frame], secs: f64, w: f32, h: f32, color: bool) -> Option
         if line < 1.5 && (1..cells).contains(&(at.round() as usize)) {
             return [11; 3];
         }
-        shown[cell].at((at - cell as f32) * (W - 1) as f32, y as f32 * (H - 1) as f32 / h as f32, gain, color)
+        shown[cell].at((at - cell as f32) * (W - 1) as f32, y as f32 * (H - 1) as f32 / h as f32, gain, stock)
     })
 }
 
@@ -195,18 +197,18 @@ pub fn nearest(frames: &[Frame], ago: f64) -> Option<usize> {
 }
 
 /// One of `frames` to look at closely, as bright as it is in the strip.
-pub fn large(frames: &[Frame], which: usize, color: bool) -> Option<Bitmap> {
-    picture(frames, COMES, &frames.get(which)?.large, CORNERS, color)
+pub fn large(frames: &[Frame], which: usize, stock: Stock) -> Option<Bitmap> {
+    picture(frames, COMES, &frames.get(which)?.large, CORNERS, stock)
 }
 
 /// Of the corners of a large picture, in its pixels.
 const CORNERS: f32 = 12.0;
 
 /// A picture of any size with corners of `radius`, as bright as `frames` are in their strip.
-pub fn picture(frames: &[Frame], size: (usize, usize), all: &[u8], radius: f32, color: bool) -> Option<Bitmap> {
+pub fn picture(frames: &[Frame], size: (usize, usize), all: &[u8], radius: f32, stock: Stock) -> Option<Bitmap> {
     let picture = Yuv::new(all, size)?;
     let gain = if frames.is_empty() { gain(std::iter::once(picture.bright)) } else { gain(frames.iter().map(Frame::bright)) };
-    bitmap(size.0, size.1, radius, |x, y| picture.at(x as f32, y as f32, gain, color))
+    bitmap(size.0, size.1, radius, |x, y| picture.at(x as f32, y as f32, gain, stock))
 }
 
 /// One picture cut out of a film, with its edges and holes, that can be turned.
@@ -216,13 +218,13 @@ pub struct Scrap {
 
 impl Scrap {
     /// Of one of `frames`, as bright as it is in the strip.
-    pub fn new(frames: &[Frame], which: usize, color: bool) -> Option<Scrap> {
+    pub fn new(frames: &[Frame], which: usize, stock: Stock) -> Option<Scrap> {
         let picture = Yuv::new(&frames.get(which)?.large, COMES)?;
         let gain = gain(frames.iter().map(Frame::bright));
         // Of half the size, about as large as it is shown: finer ones flicker as they turn.
         let pixels = (0..W * H).map(|i| {
             let (x, y) = ((i % W * 2) as f32, (i / W * 2) as f32);
-            let four = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(r, d)| picture.at(x + r, y + d, gain, color));
+            let four = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(r, d)| picture.at(x + r, y + d, gain, stock));
             [0, 1, 2].map(|c| (four.iter().map(|p| u16::from(p[c])).sum::<u16>() / 4) as u8)
         });
         let pixels = pixels.collect();
@@ -319,38 +321,38 @@ pub fn move_face(old: &Path, new: &Path) {
     let _ = fs::rename(face_file(old), face_file(new));
 }
 
-/// Whether the face of a clip is of an older version and lacks what is to be shown: its `color`, or
-/// the `large` size.
-pub fn is_old(path: &Path, color: bool, large: bool) -> bool {
+/// Whether the face of a clip is of an older version and lacks what is to be shown: the colours that
+/// the film needs, or the `large` size.
+pub fn is_old(path: &Path, stock: Stock, large: bool) -> bool {
     fs::metadata(face_file(path)).is_ok_and(|m| match m.len() as usize {
-        n if n == W * H => color || large,
-        n => color && n == FACE.0 * FACE.1,
+        n if n == W * H => stock.needs_color() || large,
+        n => stock.needs_color() && n == FACE.0 * FACE.1,
     })
 }
 
 /// The face of a clip for the list. Those of older versions may have only the size for that.
-pub fn load_face(path: &Path, color: bool) -> Option<Bitmap> {
+pub fn load_face(path: &Path, stock: Stock) -> Option<Bitmap> {
     let mut face = fs::read(face_file(path)).ok()?;
     if face.len() != W * H {
         face = Yuv::new(&face, FACE)?.small(FACE_FINE);
     }
     let face = Yuv::new(&face, (W, H))?;
     let gain = gain(std::iter::once(face.bright));
-    bitmap(W, H, 14.0, |x, y| face.at(x as f32, y as f32, gain, color))
+    bitmap(W, H, 14.0, |x, y| face.at(x as f32, y as f32, gain, stock))
 }
 
 /// The corners of a face that is shown on a card, which is smaller than one unfolded.
 const CARD_CORNERS: f32 = 20.0;
 
 /// The face of a clip for a card. A small one of an older version is better than none.
-pub fn load_card(path: &Path, color: bool) -> Option<Bitmap> {
+pub fn load_card(path: &Path, stock: Stock) -> Option<Bitmap> {
     let face = fs::read(face_file(path)).ok()?;
-    picture(&[], FACE, &face, CARD_CORNERS, color).or_else(|| load_face(path, color))
+    picture(&[], FACE, &face, CARD_CORNERS, stock).or_else(|| load_face(path, stock))
 }
 
 /// The same picture as large as it is kept, and as bright.
-pub fn load_large(path: &Path, color: bool) -> Option<Bitmap> {
-    fs::read(face_file(path)).ok().and_then(|face| picture(&[], FACE, &face, CORNERS, color))
+pub fn load_large(path: &Path, stock: Stock) -> Option<Bitmap> {
+    fs::read(face_file(path)).ok().and_then(|face| picture(&[], FACE, &face, CORNERS, stock))
 }
 
 #[cfg(test)]
@@ -380,8 +382,8 @@ pub mod tests {
         let f = Frame::new(1.0, &"0a".repeat(bytes(COMES))).unwrap();
         assert_eq!((f.bright()[0], f.bright().len(), contrast(f.bright())), (10, W * H, 0.0));
         let frames = [scene(60.0), f];
-        assert_eq!(strip(&frames, 60.0, 640.0, 28.0, true).unwrap().size(), (1280, 56));
-        assert!(strip(&[], 60.0, 640.0, 28.0, true).is_none());
+        assert_eq!(strip(&frames, 60.0, 640.0, 28.0, Stock::Color).unwrap().size(), (1280, 56));
+        assert!(strip(&[], 60.0, 640.0, 28.0, Stock::Color).is_none());
         // With square corners it is solid everywhere.
         assert_eq!((inside(0, 0, 8, 8, 0.0), inside(4, 4, 8, 8, 0.0), inside(0, 0, 8, 8, 4.0)), (1.0, 1.0, 0.0));
     }
@@ -392,17 +394,17 @@ pub mod tests {
         let all = [[54; 4], [128; 4]].concat().into_iter().chain([99, 128, 255, 128]).collect::<Vec<u8>>();
         let p = Yuv::new(&all, (4, 2)).unwrap();
         // The rows are of both: the left half of the first is red.
-        let [r, g, b] = p.at(0.0, 0.0, 1.0, true);
+        let [r, g, b] = p.at(0.0, 0.0, 1.0, Stock::Color);
         assert!(r > 250 && g < 3 && b < 3, "{r} {g} {b}");
-        assert_eq!((p.at(0.0, 0.0, 1.0, false), p.at(3.0, 1.0, 1.0, true)), ([54; 3], [128; 3]));
+        assert_eq!((p.at(0.0, 0.0, 1.0, Stock::Grey), p.at(3.0, 1.0, 1.0, Stock::Color)), ([54; 3], [128; 3]));
         // Without colours there is nothing else to show.
-        assert_eq!(Yuv::new(&all[..8], (4, 2)).unwrap().at(0.0, 0.0, 2.0, true), [108; 3]);
+        assert_eq!(Yuv::new(&all[..8], (4, 2)).unwrap().at(0.0, 0.0, 2.0, Stock::Color), [108; 3]);
         assert!(Yuv::new(&all[..9], (4, 2)).is_none() && Yuv::new(&all[..7], (4, 2)).is_none());
     }
 
     #[test]
     fn a_scrap_is_turned_whole() {
-        let scrap = Scrap::new(&[scene(0.0)], 0, false).unwrap();
+        let scrap = Scrap::new(&[scene(0.0)], 0, Stock::Grey).unwrap();
         for angle in [0.0, 0.7, -3.0] {
             let side = Scrap::side((72.0, 40.0), 6.0, 1.5);
             let picture = scrap.turned((72.0, 40.0), 6.0, angle, side, (side as f32 / 2.0 + 0.4, side as f32 / 2.0), 1.5).unwrap();
@@ -410,7 +412,7 @@ pub mod tests {
             assert!(side as f32 > 76f32.hypot(52.0) * 1.5, "{angle}");
             assert_eq!(picture.size(), (side as u32, side as u32));
         }
-        assert!(Scrap::new(&[], 0, false).is_none());
+        assert!(Scrap::new(&[], 0, Stock::Grey).is_none());
     }
 
     #[test]
@@ -421,20 +423,20 @@ pub mod tests {
         assert!(face == half && richest(std::iter::empty()).is_none());
 
         let path = std::env::temp_dir().join(format!("clipper-face-{}.mp4", std::process::id()));
-        assert!(!is_old(&path, true, true));
+        assert!(!is_old(&path, Stock::Color, true));
         save_face(&path, &face).unwrap();
-        for color in [false, true] {
-            assert_eq!((load_face(&path, color).unwrap().size(), load_large(&path, color).unwrap().size()), ((128, 72), (512, 288)));
+        for stock in [Stock::Grey, Stock::Color] {
+            assert_eq!((load_face(&path, stock).unwrap().size(), load_large(&path, stock).unwrap().size()), ((128, 72), (512, 288)));
         }
-        assert!(!is_old(&path, true, true));
+        assert!(!is_old(&path, Stock::Color, true));
         // Of older versions: only brightness, and before that only small.
         save_face(&path, &face[..FACE.0 * FACE.1]).unwrap();
-        assert!(is_old(&path, true, false) && !is_old(&path, false, true));
-        assert!(load_face(&path, true).is_some() && load_large(&path, true).is_some());
+        assert!(is_old(&path, Stock::Color, false) && !is_old(&path, Stock::Grey, true));
+        assert!(load_face(&path, Stock::Color).is_some() && load_large(&path, Stock::Color).is_some());
         save_face(&path, &[7; W * H]).unwrap();
-        assert!(is_old(&path, true, false) && is_old(&path, false, true) && !is_old(&path, false, false));
-        assert!(load_face(&path, true).is_some() && load_card(&path, true).is_some() && load_large(&path, true).is_none());
+        assert!(is_old(&path, Stock::Color, false) && is_old(&path, Stock::Grey, true) && !is_old(&path, Stock::Grey, false));
+        assert!(load_face(&path, Stock::Color).is_some() && load_card(&path, Stock::Color).is_some() && load_large(&path, Stock::Color).is_none());
         drop_face(&path);
-        assert!(load_face(&path, false).is_none());
+        assert!(load_face(&path, Stock::Grey).is_none());
     }
 }

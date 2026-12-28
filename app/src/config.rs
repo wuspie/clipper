@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::mp4::boxes;
+use crate::stock::Stock;
 use crate::system::Screen;
 use crate::text as t;
 
@@ -34,8 +35,10 @@ pub struct Config {
     pub discord_mb: u32,
     /// Pictures along the buffer in the save window, and its start to drag; else a plain bar.
     pub film: bool,
-    /// Pictures of clips in colour; else black and white, as the rest of the look.
+    /// Whether pictures of clips are in colour: all that older versions know of `stock`.
     pub color: bool,
+    /// The film they are shown on, a tag of `Stock::ALL`. It is empty in settings of older versions.
+    pub stock: String,
     /// Clips as cards with large pictures; else as a list.
     pub grid: bool,
     pub buffer_secs: u32,
@@ -66,6 +69,7 @@ impl Default for Config {
             discord_mb: 20,
             film: true,
             color: false,
+            stock: String::new(),
             grid: false,
             buffer_secs: 300,
             quality: 1,
@@ -128,6 +132,17 @@ impl Config {
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         let temp = path.with_extension("tmp");
         fs::write(&temp, text).and_then(|()| fs::rename(&temp, &path)).map_err(|e| t::config_not_saved(e))
+    }
+
+    /// The film for pictures of clips; black and white, as the rest of the look, if none is chosen.
+    pub fn stock(&self) -> Stock {
+        // An older version may have changed the colour since.
+        let known = Stock::of(&self.stock).filter(|s| s.is_colored() == self.color);
+        known.unwrap_or(if self.color { Stock::Color } else { Stock::Grey })
+    }
+
+    pub fn set_stock(&mut self, stock: Stock) {
+        (self.color, self.stock) = (stock.is_colored(), stock.tag().into());
     }
 
     /// The size of the picture when recording begins with these `screens`. The recorder takes the same
@@ -245,6 +260,20 @@ pub fn inspect_mp4(path: &Path) -> Option<(f64, usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_film_goes_by_the_colour_of_older_versions() {
+        let read = |text: &str| serde_json::from_str::<Config>(text).unwrap();
+        assert_eq!((read("{}").stock(), read(r#"{"color":false}"#).stock(), read(r#"{"color":true}"#).stock()), (Stock::Grey, Stock::Grey, Stock::Color));
+        for (stock, _) in Stock::ALL {
+            let mut c = Config::default();
+            c.set_stock(stock);
+            assert_eq!(read(&serde_json::to_string(&c).unwrap()).stock(), stock);
+        }
+        // One of them has turned the colour on or off since, and one yet to come has other films.
+        assert_eq!((read(r#"{"color":true,"stock":"sepia"}"#).stock(), read(r#"{"color":false,"stock":"two"}"#).stock()), (Stock::Color, Stock::Grey));
+        assert_eq!(read(r#"{"color":true,"stock":"neon"}"#).stock(), Stock::Color);
+    }
 
     #[test]
     fn memory_follows_the_settings() {

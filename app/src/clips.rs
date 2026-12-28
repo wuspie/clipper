@@ -15,6 +15,7 @@ use crate::glow::Selection;
 use crate::look::{self, DIM, LINE, RAISED, SOFT, SURFACE, WHITE};
 use crate::panel::{Page, field};
 use crate::reel::{self, Reel};
+use crate::stock::Stock;
 use crate::text as t;
 use crate::trim::Trim;
 use crate::bin::{self, Binned};
@@ -581,6 +582,13 @@ impl Clipper {
         });
     }
 
+    /// The face of the latest clip that has one.
+    pub fn latest_face(&mut self) -> Option<Bitmap> {
+        let (stock, grid) = (self.config().stock(), self.config().grid);
+        let faces = &mut self.library.faces;
+        self.clips.iter().rev().find_map(|c| faces.entry(c.path.clone()).or_insert_with(|| load(&c.path, stock, grid)).clone())
+    }
+
     /// Makes the face of the clip at `path`, on another thread.
     fn make_face(&mut self, path: &Path, secs: f64) {
         if self.library.making.iter().any(|m| m.clip == path) {
@@ -613,12 +621,12 @@ impl Clipper {
     }
 
     pub fn on_faced(&mut self, path: &Path) {
-        let color = self.config().color;
+        let stock = self.config().stock();
         let l = &mut self.library;
         l.release(path);
         l.faces.remove(path);
         if let Some(open) = l.open.iter_mut().find(|o| o.path == path) {
-            open.large = film::load_large(path, color);
+            open.large = film::load_large(path, stock);
         }
     }
 
@@ -653,9 +661,9 @@ impl Clipper {
                     o.stays = !o.stays && o.path == path;
                 }
                 if !known {
-                    let color = self.config().color;
-                    let large = film::load_large(&path, color);
-                    if (large.is_none() || film::is_old(&path, color, true))
+                    let stock = self.config().stock();
+                    let large = film::load_large(&path, stock);
+                    if (large.is_none() || film::is_old(&path, stock, true))
                         && let Some(secs) = self.clips.iter().find(|c| c.path == path).map(|c| c.secs)
                     {
                         self.make_face(&path, secs);
@@ -901,11 +909,11 @@ impl Clipper {
                 ui.empty(t::bin_empty()).description(t::bin_about()).icon(IconName::Trash);
             }
         } else {
-            let Config { color, grid, .. } = self.config();
+            let (stock, grid) = (self.config().stock(), self.config().grid);
             let faces = &mut self.library.faces;
             ui.list(shown.len()).estimated_row_height(ROW).fill().row_key(|i| shown[i].0.from.clone()).show(|ui, i| {
                 let (b, c) = shown[i];
-                let face = faces.entry(c.path.clone()).or_insert_with(|| load(&c.path, color, grid));
+                let face = faces.entry(c.path.clone()).or_insert_with(|| load(&c.path, stock, grid));
                 ui.row().w_fill().h(ROW).px(8).gap(12).items_center().children(|ui| {
                     ui.column().w_fill().ml(SMALL.0 + 12.0).gap(2).children(|ui| {
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -940,7 +948,7 @@ impl Clipper {
         }
         self.renew_next();
         let (mut bin, mut turn_over) = (false, false);
-        let Config { color, grid, .. } = self.config();
+        let (stock, grid) = (self.config().stock(), self.config().grid);
         let width = ui.available_width();
         ui.row().w_fill().gap(8).children(|ui| {
             let query = &mut self.library.query;
@@ -1009,10 +1017,10 @@ impl Clipper {
                 };
                 let mut face = |path: &PathBuf| {
                     let load = || {
-                        if film::is_old(path, color, grid) && tried.insert(path.clone()) {
+                        if film::is_old(path, stock, grid) && tried.insert(path.clone()) {
                             old.push(path.clone());
                         }
-                        load(path, color, grid)
+                        load(path, stock, grid)
                     };
                     faces.entry(path.clone()).or_insert_with(load).clone()
                 };
@@ -1114,7 +1122,7 @@ impl Clipper {
         let missing = self.library.missing.lock().unwrap().clone();
         let clips: Vec<&Clip> = self.clips.iter().filter(|c| !missing.contains(&c.path)).collect();
         let deleted = self.clips.len() - clips.len();
-        let (color, grid) = (self.config().color, self.config().grid);
+        let (stock, grid) = (self.config().stock(), self.config().grid);
         let mut act = None;
         if clips.is_empty() {
             ui.empty(t::nothing_to_count()).description(t::stats_later()).icon(IconName::Film);
@@ -1127,7 +1135,7 @@ impl Clipper {
                 ui.column().w_fill().gap(18).pr(4).children(|ui| {
                     ui.column().w_fill().h(reel::HEIGHT + 88.0).pt(14).bg(SURFACE).border(1, LINE).rounded(14).overflow_hidden().children(|ui| {
                         let l = &mut self.library;
-                        let latest = clips.iter().rev().filter_map(|c| l.faces.entry(c.path.clone()).or_insert_with(|| load(&c.path, color, grid)).clone());
+                        let latest = clips.iter().rev().filter_map(|c| l.faces.entry(c.path.clone()).or_insert_with(|| load(&c.path, stock, grid)).clone());
                         let pictures: Vec<Bitmap> = latest.take(reel::CLIPS).collect();
                         l.reel.show(ui, &pictures);
                         ui.row().fill().px(20).gap(10).items_center().justify_between().children(|ui| {
@@ -1204,8 +1212,8 @@ fn cards(width: f32) -> (usize, f32) {
 }
 
 /// The face of a clip in the size for the list or the grid.
-fn load(path: &Path, color: bool, grid: bool) -> Option<Bitmap> {
-    if grid { film::load_card(path, color) } else { film::load_face(path, color) }
+fn load(path: &Path, stock: Stock, grid: bool) -> Option<Bitmap> {
+    if grid { film::load_card(path, stock) } else { film::load_face(path, stock) }
 }
 
 /// How far the picture is on its way down, and in its growth: it grows once it is under the title,
@@ -1703,7 +1711,7 @@ mod tests {
         film::save_face(&old.join("a.mp4"), &[7; 128 * 72]).unwrap();
         app.follow(&moves);
         assert_eq!((app.clips[0].path.clone(), app.clips[0].title.as_str(), app.clips[1].path.clone()), (new.join("a.mp4"), "Клатч", old.join("d.mp4")));
-        assert!(film::load_face(&new.join("a.mp4"), false).is_some() && film::load_face(&old.join("a.mp4"), false).is_none());
+        assert!(film::load_face(&new.join("a.mp4"), Stock::Grey).is_some() && film::load_face(&old.join("a.mp4"), Stock::Grey).is_none());
         film::move_face(&new.join("a.mp4"), &dir.join("gone.mp4"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1717,9 +1725,11 @@ mod tests {
             }
         }
         let paths = ["a", "b"].map(|n| std::env::temp_dir().join(format!("clipper-plain-{n}-{}.mp4", std::process::id())));
-        for (color, grid) in [(false, false), (true, false), (false, true)] {
+        for (stock, grid) in [(Stock::Grey, false), (Stock::Sepia, false), (Stock::Color, false), (Stock::Contrast, false), (Stock::Grey, true)] {
+            let anew = stock.needs_color() || grid;
             let mut app = Clipper::new(None, true);
-            (app.config.lock().unwrap().color, app.config.lock().unwrap().grid) = (color, grid);
+            app.config.lock().unwrap().set_stock(stock);
+            app.config.lock().unwrap().grid = grid;
             app.panel.page = Page::Clips;
             app.clips = paths.iter().map(|p| clip(p, "", &[], &["Game"], 1.0)).collect();
             paths.iter().for_each(|p| film::save_face(p, &[7; 128 * 72]).unwrap());
@@ -1728,8 +1738,8 @@ mod tests {
             let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
             h.settle();
             let l = &h.app.0.library;
-            assert_eq!((l.making.len(), l.old.len(), l.faces.values().flatten().count()), if color || grid { (1, 1, 2) } else { (0, 0, 2) });
-            if color || grid {
+            assert_eq!((l.making.len(), l.old.len(), l.faces.values().flatten().count()), if anew { (1, 1, 2) } else { (0, 0, 2) });
+            if anew {
                 // It fails here, and is not tried again.
                 for path in paths.iter().rev() {
                     h.app.0.on_faced(path);
@@ -1755,7 +1765,7 @@ mod tests {
         let c = clip(Path::new("0.mp4"), "Клатч", &[], &["Roblox"], 30.0);
         app.clips = vec![c];
         app.panel.page = Page::Clips;
-        app.library.faces.insert("0.mp4".into(), film::picture(&[], (4, 4), &[90; 16], 0.0, false));
+        app.library.faces.insert("0.mp4".into(), film::picture(&[], (4, 4), &[90; 16], 0.0, Stock::Grey));
         let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0).motion(true), Host(app));
         let small = h.get(Role::Image, "Кадр клипа").rect();
         assert_eq!((small.w, small.h), SMALL);

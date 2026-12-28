@@ -10,6 +10,7 @@ use crate::config::Config;
 use crate::doctor::{self, Check, Facts, Fix, Level};
 use crate::glow::{self, Selection};
 use crate::look::{self, DIM, LINE, RAISED, SOFT, SURFACE, WHITE};
+use crate::stock::Stock;
 use crate::text as t;
 use crate::update::{self, State};
 use crate::{lang, nlu, system};
@@ -277,6 +278,8 @@ impl Clipper {
         let monitors = list(&self.monitors, t::main_screen());
         let microphones = list(&self.microphones, t::windows_default());
         let languages: Vec<(String, &str)> = [(String::new(), t::language_system())].into_iter().chain(lang::ALL.map(|l| (l.1.to_owned(), l.2))).collect();
+        let stocks = Stock::ALL.map(|(stock, _)| (stock, stock.name()));
+        let latest = self.latest_face();
         let mut autostart = self.panel.autostart;
         if let Some(path) = ui.file_dialog_result("folder").and_then(|p| p.first()) {
             self.panel.folder = path.display().to_string();
@@ -303,11 +306,16 @@ impl Clipper {
                             ui.switch(&mut p.draft.film, "").aria_label(t::film());
                         });
                     });
-                    setting(ui, false, t::color(), t::color_about(), |ui| {
-                        ui.spacer();
-                        ui.row().translate(8, 0).children(|ui| {
-                            ui.switch(&mut p.draft.color, "").aria_label(t::color());
-                        });
+                    setting(ui, false, t::stock(), p.draft.stock().about(), |ui| {
+                        // The latest clip on it, for the choice to be seen here.
+                        if let Some(face) = &latest {
+                            ui.image(face).size(57, 32).alt(t::clip_frame());
+                        }
+                        let mut stock = p.draft.stock();
+                        ui.select(&mut stock, &stocks).w_fill();
+                        if stock != p.draft.stock() {
+                            p.draft.set_stock(stock);
+                        }
                     });
                     setting(ui, false, t::discord_size(), t::discord_size_about(), |ui| {
                         let sizes = [20, 50, 100, 500].map(|n| (n, t::mb(n)));
@@ -674,7 +682,7 @@ mod tests {
         const MARGIN_LEFT: f32 = 40.0;
         let out = PathBuf::from(std::env::var("OUT").unwrap());
         let tag = std::env::var("TAG").unwrap_or_default();
-        let color = std::env::var("COLOR").is_ok();
+        let stock = crate::stock::tests::asked();
         lang::choose(&tag);
         enum Screen {
             Popup(Popup),
@@ -720,7 +728,7 @@ mod tests {
         };
         let seg = |name: &str, from, to| Segment { name: name.into(), from, to };
         let timeline = vec![seg("Desktop", 300.0, 130.0), seg("Lethal Company", 130.0, 0.0)];
-        let mut p = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], true, color);
+        let mut p = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], true, stock);
         p.marked = Some((300.0, timeline.clone()));
         p.tags = vec!["смешное".into()];
         let frames: Vec<film::Frame> = (0..26).map(|i| film::tests::scene(f64::from(i) * 12.0)).collect();
@@ -761,7 +769,7 @@ mod tests {
         take("f", 24, &|p, _| p.leave());
         take("g", 20, &|p, _| p.finish("Сохранено · 2:46 · 84.2 МБ".into(), Level::Good));
         take("l", 40, &|p, _| p.finish(t::not_saved(t::mark_gone()), Level::Bad));
-        let mut p = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], false, color);
+        let mut p = Popup::new(1, "Lethal Company".into(), 300.0, [0, 0, 1920, 1080], false, stock);
         p.marked = Some((300.0, timeline.clone()));
         p.set_frames(frames.clone());
         draw("plain", p.size(), &mut Screen::Popup(p));
@@ -781,7 +789,7 @@ mod tests {
         lang::choose(&tag);
         (app.hotkey_error, app.quick_error) = (None, None);
         app.update = State::Ready(2);
-        app.config.lock().unwrap().color = color;
+        app.config.lock().unwrap().set_stock(stock);
         app.status = Some(Status {
             timeline, secs: 300.0, bytes: 90 << 20, encoder: "obs_nvenc_hevc_tex".into(), mode: "game".into(), bright: Some(200), active: true, ram: 290 << 20, ..Status::default()
         });
@@ -796,7 +804,7 @@ mod tests {
             // Two with a picture, one without.
             for (i, c) in app.clips.iter_mut().enumerate() {
                 c.path = PathBuf::from(format!("2026-12-25 22-30-15 The last one of the team against four {i}.mp4"));
-                let face = film::large(&frames, i * 5, color).filter(|_| i > 0);
+                let face = film::large(&frames, i * 5, stock).filter(|_| i > 0);
                 app.library.faces.insert(c.path.clone(), face);
             }
         }
@@ -834,7 +842,7 @@ mod tests {
                     sorted = app.clips.clone();
                     for i in 0..5 {
                         let c = Clip { path: PathBuf::from(format!("inbox {i}.mp4")), title: String::new(), tags: vec![crate::clips::INBOX.into()], ..sorted[1].clone() };
-                        app.library.faces.insert(c.path.clone(), film::large(&frames, i * 4, color));
+                        app.library.faces.insert(c.path.clone(), film::large(&frames, i * 4, stock));
                         app.clips.push(c);
                     }
                 }
@@ -882,7 +890,7 @@ mod tests {
                 // Trimming, with pictures and without.
                 for (name, frames, end) in [("trim", &frames[..13], false), ("trim-end", &frames[..13], true), ("trim-bare", &[], false)] {
                     if let Screen::Panel(app) = &mut screen {
-                        app.library.trim = Some(crate::trim::tests::example(frames.to_vec(), end, color));
+                        app.library.trim = Some(crate::trim::tests::example(frames.to_vec(), end, stock));
                     }
                     let mut target = cpui::Offscreen::with_fonts(760.0, 720.0, 1.5, &look::fonts()).unwrap();
                     let mut ctx = cpui::Context::new(look::theme());

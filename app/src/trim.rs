@@ -14,6 +14,7 @@ use crate::glow::Selection;
 use crate::look::{self, BLACK, HANDLE, RAISED, SOFT, SURFACE, WHITE};
 use crate::mp4::Movie;
 use crate::panel::field;
+use crate::stock::Stock;
 use crate::text as t;
 use crate::{Clipper, Message, clips, nlu, system};
 
@@ -52,8 +53,8 @@ pub struct Trim {
     /// How many pictures were asked for it.
     cells: usize,
     large: Option<Bitmap>,
-    /// Whether pictures are in colour.
-    color: bool,
+    /// The film pictures are shown on.
+    stock: Stock,
     from: f64,
     to: f64,
     /// Whether the end was moved last, and not the start.
@@ -81,7 +82,7 @@ impl Trim {
         self.working
     }
 
-    fn new(path: PathBuf, color: bool, waker: cpui::Waker) -> Trim {
+    fn new(path: PathBuf, stock: Stock, waker: cpui::Waker) -> Trim {
         let loading = Arc::new(Mutex::new(None));
         let (to, from) = (loading.clone(), path.clone());
         std::thread::spawn(move || {
@@ -89,7 +90,7 @@ impl Trim {
             *to.lock().unwrap() = Some(loaded);
         });
         let reader = read(&path, waker);
-        Trim { path, loading, movie: None, reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, color, from: 0.0, to: 0.0, end: false, grip: None, working: false, let_go: false, error: None }
+        Trim { path, loading, movie: None, reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, stock, from: 0.0, to: 0.0, end: false, grip: None, working: false, let_go: false, error: None }
     }
 
     fn load(&mut self, ui: &mut Ui<'_>) {
@@ -232,7 +233,7 @@ impl Trim {
             (self.frames, self.strip) = (frames, None);
         }
         if let Some((size, yuv)) = self.reader.take_large() {
-            self.large = film::picture(&self.frames, size, &yuv, 0.0, self.color);
+            self.large = film::picture(&self.frames, size, &yuv, 0.0, self.stock);
         }
         if self.reader.failed() && self.large.is_none() {
             ui.text(t::no_frames()).text_sm().muted();
@@ -286,7 +287,7 @@ impl Trim {
             self.reader.fill((0..self.cells).map(|i| (secs - middle(i), near(middle(i)))).collect());
         }
         if self.strip.as_ref().is_none_or(|s| s.0 != inner) && !self.frames.is_empty() {
-            self.strip = film::strip(&self.frames, secs, inner, HEIGHT, self.color).map(|b| (inner, b));
+            self.strip = film::strip(&self.frames, secs, inner, HEIGHT, self.stock).map(|b| (inner, b));
             ui.request_repaint();
         }
         if self.working {
@@ -364,7 +365,7 @@ fn cut(movie: &Movie, clip: &Clip, from: f64, to: f64, path: PathBuf) -> Result<
 
 impl Clipper {
     pub fn open_trim(&mut self, ui: &mut Ui<'_>, path: PathBuf) {
-        self.library.trim = Some(Trim::new(path, self.config().color, ui.waker()));
+        self.library.trim = Some(Trim::new(path, self.config().stock(), ui.waker()));
         ui.open_dialog(DIALOG);
     }
 
@@ -623,7 +624,7 @@ pub mod tests {
     }
 
     /// The dialog as it is with a clip of a minute.
-    pub fn example(frames: Vec<Frame>, end: bool, color: bool) -> Trim {
+    pub fn example(frames: Vec<Frame>, end: bool, stock: Stock) -> Trim {
         let path = std::env::temp_dir().join(format!("clipper-example-{}.mp4", std::process::id()));
         crate::mp4::tests::sample_file(&path, 60);
         let movie = Movie::open(&path).unwrap();
@@ -631,12 +632,12 @@ pub mod tests {
         let large = (!frames.is_empty()).then(|| (0..768 * 432).map(|i| (i / 768 * 200 / 432 + i % 768 / 12) as u8).chain((0..768 * 432 / 2).map(|i| (100 + i % 384 / 5) as u8)).collect());
         let reader = Reader::still((768, 432), large, frames);
         let loading = Arc::default();
-        Trim { path, loading, to: 48.0, from: 14.0, movie: Some(Arc::new(movie)), reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, color, end, grip: None, working: false, let_go: false, error: None }
+        Trim { path, loading, to: 48.0, from: 14.0, movie: Some(Arc::new(movie)), reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, stock, end, grip: None, working: false, let_go: false, error: None }
     }
 
     /// Shows a real clip with the recorder's program and its libraries, which are looked for in
     /// `engine` beside the tests, and draws it into `OUT`: `CLIP=file OUT=folder cargo test real_frames -- --ignored`.
-    /// `COLOR=1` shows it in colour.
+    /// `STOCK=sepia` shows it on that film.
     #[test]
     #[ignore]
     fn real_frames() {
@@ -653,9 +654,9 @@ pub mod tests {
             std::fs::write(out.join(format!("frame-{i}-{at:.3}.yuv")), yuv).unwrap();
         }
         // And the dialog itself, once all its pictures are there.
-        let color = std::env::var("COLOR").is_ok();
+        let stock = crate::stock::tests::asked();
         let mut app = Clipper::new(None, true);
-        app.config.lock().unwrap().color = color;
+        app.config.lock().unwrap().set_stock(stock);
         app.clips = Vec::new();
         app.panel.page = Page::Clips;
         let mut target = cpui::Offscreen::with_fonts(760.0, 720.0, 1.5, &look::fonts()).unwrap();
@@ -681,7 +682,7 @@ pub mod tests {
         making.close();
         std::fs::remove_file(&copy).unwrap();
         let mut app = Clipper::new(None, true);
-        app.config.lock().unwrap().color = color;
+        app.config.lock().unwrap().set_stock(stock);
         app.panel.page = Page::Clips;
         app.new_face(&clip.path, clip.secs);
         let began = std::time::Instant::now();

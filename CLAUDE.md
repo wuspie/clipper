@@ -18,7 +18,7 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   window is driven through `cpui_test::Harness` (`app/src/popup.rs`).
 - Seven tests are ignored by default and run by name with `-- --ignored`:
   - `pictures` draws every screen as raw BGRA into the folder in `OUT`; use it to look at a change of the interface.
-    `TAG` is the language, such as `de`; `COLOR=1` draws pictures of clips in colour, in `real_frames` too.
+    `TAG` is the language, such as `de`; `STOCK` is the film for pictures of clips, such as `sepia`, in `real_frames` too.
   - `real_clip` checks the clip in `CLIP`: one video track and four of sound.
   - `real_cut` cuts the middle third of the clip in `CLIP` into the new file `OUT`.
   - `real_frames` decodes pictures of the clip in `CLIP` and draws the trim dialog and the list with them into the folder `OUT`. It
@@ -98,14 +98,15 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
 - **Pictures of a clip.** `clipper-rec.exe --frames <clip>` is a process of its own beside the one that records. It
   answers each line of JSON (`at`, `w`, `h`) with the size and the picture in binary: `recorder/src/frames.rs` writes
   what `Source` in `app/src/frames.rs` reads. All pictures, those of the buffer too, are in YUV 4:2:0 of BT.709 in the
-  full range with even sides, whether they are shown in colour or not: that is the setting `color`, applied when drawing.
+  full range with even sides, whatever film they are shown on: that is the setting `stock`, applied when drawing.
+  Its tags in `Stock::ALL` are written in settings, so they stay, and `color` is kept beside it for older versions.
   Small pictures are always 16:9, in the buffer too: those of
   other proportions come with black bars, never stretched. An open file cannot be renamed or removed, so whatever
   does that first closes the `Making` of the clip.
 - **Faces.** Each clip has one picture in `thumbs`, `film::FACE` large, for both the list and the unfolded clip. It is made
   out of the file by `Making` once the clip is saved or trimmed. Older versions kept only a small one: the first time
   such a clip is unfolded, the face is made anew. Others kept only the brightness. Faces without
-  colour with `color` on, and small ones in the grid, are made anew once they are seen, one at a time.
+  colour on a film that needs it, and small ones in the grid, are made anew once they are seen, one at a time.
 - **Copies for Discord.** `clipper-rec.exe --shrink <JSON>` is another process of its own: `Job` in
   `recorder/src/shrink.rs` reads what `Shrink::start` in `app/src/shrink.rs` writes, and `Line` there reads what it
   tells. It gives up when its stdin closes. FFmpeg writes much to stderr, so it must not be a pipe that nobody reads.
@@ -151,6 +152,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `app/src/frames.rs`: pictures out of a saved clip, asked of a process of `clipper-rec.exe`.
 - `app/src/shrink.rs`: the small copy of a clip for Discord, asked of a process of `clipper-rec.exe`.
 - `app/src/film.rs`: the strip of small pictures, and choosing and keeping the faces of clips.
+- `app/src/stock.rs`: the kinds of film that pictures of clips are shown on.
 - `app/src/lang.rs`: the current language.
 - `app/src/text.rs`: every text of the app in every language.
 - `app/src/glow.rs`: caret, selection and highlights of text inputs.
@@ -158,7 +160,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `app/src/roll.rs`: the time with rolling digits.
 - `app/src/icon.rs`: drawing the icon, for the app and for `build.rs`.
 - `app/src/look.rs`: theme, font and shared widgets. The look is black and white: meaning is told by brightness
-  and shape, never by hue. Only pictures of clips may have colour, if the user turns it on.
+  and shape, never by hue. Only pictures of clips may have colour, if the user chooses such a film.
 - `app/src/config.rs`: settings, the clip list on disk, file names, reading MP4 files.
 - `app/src/update.rs`: finding, downloading and installing new versions, and putting the old one back.
 - `app/src/net.rs`: downloading over HTTP, SHA-256 and signatures, with what Windows has.
