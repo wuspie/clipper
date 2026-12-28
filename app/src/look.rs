@@ -164,6 +164,29 @@ pub fn edges(p: &mut Painter<'_>, band: f32, lit: bool, under: Color) {
     }
 }
 
+/// What a clip without a picture shows: a frame of the countdown before a film, `w` by `h`, with the
+/// place for a number in its middle. That is empty but for as much of the cross as it is `open`.
+pub fn leader(ui: &mut Ui<'_>, (w, h): (f32, f32), open: f32) {
+    ui.stack().absolute().left(0).top(0).size(w, h).children(|ui| {
+        ui.canvas(w, h).pointer_events_none().paint(|p| {
+            let (x, y, r) = (w / 2.0, h / 2.0, h * if h > 80.0 { 0.42 } else { 0.46 });
+            let width = (h / 90.0).clamp(1.0, 1.5);
+            for (from, to) in [((0.0, y), (x - r, y)), ((x + r, y), (w, y)), ((x, 0.0), (x, y - r)), ((x, y + r), (x, h))] {
+                p.line(from, to, width, STRONG);
+            }
+            if open > 0.0 {
+                p.line((x - r, y), (x + r, y), width, STRONG.alpha(open));
+                p.line((x, y - r), (x, y + r), width, STRONG.alpha(open));
+            }
+            p.circle((x, y), r, width, STRONG);
+            // Two circles run into one in the list.
+            if h > 80.0 {
+                p.circle((x, y), r * 0.86, width, STRONG);
+            }
+        });
+    });
+}
+
 /// A piece of blank film as long as `part` of its place, for one of several amounts.
 pub fn footage(ui: &mut Ui<'_>, part: f32) {
     ui.canvas(Sizing::FILL, 14).pointer_events_none().paint(|p| {

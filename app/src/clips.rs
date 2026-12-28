@@ -1230,6 +1230,8 @@ fn picture(ui: &mut Ui<'_>, c: &Clip, picture: Option<&Bitmap>, turn: f32, picke
     ui.stack().absolute().left(8).top(top + (ROW - top) * drop).size(w, h).bg(RAISED).rounded(8).children(|ui| {
         if let Some(picture) = picture {
             ui.image(picture).size(w, h).alt(t::clip_frame());
+        } else {
+            look::leader(ui, (w, h), turn);
         }
         if picked {
             check(ui, 4.0);
@@ -1247,7 +1249,7 @@ fn picture(ui: &mut Ui<'_>, c: &Clip, picture: Option<&Bitmap>, turn: f32, picke
             });
         } else {
             ui.row().fill().items_center().justify_center().opacity(1.0 - turn).children(|ui| {
-                ui.text(length).font_semibold().tabular_nums(true);
+                ui.text(length).text_size(11).font_semibold().tabular_nums(true);
             });
         }
     });
@@ -1277,8 +1279,10 @@ fn details(ui: &mut Ui<'_>, c: &Clip, open: &mut Open, card: Option<Option<&Bitm
     let part = if open.turn < 1.0 { Style::column().w_fill().h(open.tall * open.turn).overflow_hidden() } else { Style::column().w_fill() };
     let (_, whole) = ui.column().style(part).children(|ui| ui.row().w_fill().px(8).pt(if card.is_some() { 8.0 } else { 0.0 }).pb(if card.is_some() { 8.0 } else { 12.0 }).gap(16).items_start().children_with_response(|ui| {
         ui.stack().size(LARGE.0, LARGE.1).children(|ui| {
-            if let Some(picture) = card.and_then(|small| open.large.as_ref().or(small)) {
-                ui.image(picture).size(LARGE.0, LARGE.1).alt(t::clip_frame());
+            match card.map(|small| open.large.as_ref().or(small)) {
+                Some(Some(picture)) => drop(ui.image(picture).size(LARGE.0, LARGE.1).alt(t::clip_frame())),
+                Some(None) => drop(ui.stack().fill().bg(RAISED).rounded(8).children(|ui| look::leader(ui, LARGE, 1.0))),
+                None => {}
             }
         });
         ui.column().w_fill().gap(6).children(|ui| {
@@ -1345,13 +1349,22 @@ fn clip_card(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, (width, stays): (
         ui.stack().size(width, tall).bg(RAISED).rounded(10).children(|ui| {
             if let Some(face) = face {
                 ui.image(face).size(width, tall).alt(t::clip_frame());
+            } else {
+                look::leader(ui, (width, tall), 0.0);
             }
             if !picked.is_empty() {
                 check(ui, 8.0);
             }
+            let length = nlu::clock_text(c.length());
+            if face.is_none() {
+                ui.row().fill().items_center().justify_center().children(|ui| {
+                    ui.text(length).text_size(22).font_semibold().tabular_nums(true);
+                });
+                return;
+            }
             ui.row().fill().items_end().justify_end().p(6).children(|ui| {
                 ui.row().h(18).px(6).items_center().bg(look::BLACK.alpha(0.78)).rounded(6).children(|ui| {
-                    ui.text(nlu::clock_text(c.length())).text_size(12).font_semibold().tabular_nums(true);
+                    ui.text(length).text_size(12).font_semibold().tabular_nums(true);
                 });
             });
         });
