@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use cpui::Bitmap;
 
 use crate::config::base;
+use crate::look::{self, HOLES};
 use crate::stock::Stock;
 
 const W: usize = 128;
@@ -166,6 +167,14 @@ pub fn cells(w: f32, h: f32) -> usize {
 /// The buffer as a strip of pictures with dark lines between them, its start on the left, for a
 /// place `w` by `h`.
 pub fn strip(frames: &[Frame], secs: f64, w: f32, h: f32, stock: Stock) -> Option<Bitmap> {
+    let (size, pixels) = laid(frames, secs, w, h, stock)?;
+    bitmap(size.0, size.1, 0.0, |x, y| pixels[y * size.0 + x])
+}
+
+/// The size of the strip in pixels, and the pixels.
+type Laid = ((usize, usize), Vec<[u8; 3]>);
+
+fn laid(frames: &[Frame], secs: f64, w: f32, h: f32, stock: Stock) -> Option<Laid> {
     if frames.is_empty() || secs <= 0.0 {
         return None;
     }
@@ -180,7 +189,7 @@ pub fn strip(frames: &[Frame], secs: f64, w: f32, h: f32, stock: Stock) -> Optio
         .collect();
     let gain = gain(shown.iter().map(|f| f.bright()));
     let shown: Vec<Yuv<'_>> = shown.iter().filter_map(|f| Yuv::new(&f.small, (W, H))).collect();
-    bitmap(w, h, 0.0, |x, y| {
+    let color = |x: usize, y: usize| {
         let at = x as f32 * cells as f32 / w as f32;
         let cell = (at as usize).min(cells - 1);
         let line = (at - at.round()).abs() * w as f32 / cells as f32;
@@ -188,7 +197,83 @@ pub fn strip(frames: &[Frame], secs: f64, w: f32, h: f32, stock: Stock) -> Optio
             return [11; 3];
         }
         shown[cell].at((at - cell as f32) * (W - 1) as f32, y as f32 * (H - 1) as f32 / h as f32, gain, stock)
-    })
+    };
+    Some(((w, h), (0..w * h).map(|i| color(i % w, i / w)).collect()))
+}
+
+/// A piece that is cut off a film, dim as it lay there, that can be turned.
+pub struct Offcut {
+    size: (usize, usize),
+    pixels: Vec<[u8; 4]>,
+}
+
+impl Offcut {
+    /// Twice as fine, as the strip is.
+    const FINE: f32 = 2.0;
+
+    /// What is between `from` and `to` of the strip `w` by `h` with edges of `band`.
+    pub fn new(frames: &[Frame], secs: f64, (w, h): (f32, f32), band: f32, (from, to): (f32, f32), stock: Stock) -> Option<Offcut> {
+        let ((wide, tall), pictures) = laid(frames, secs, w, h, stock)?;
+        let edge = (band * Offcut::FINE) as usize;
+        let (first, last) = ((from * Offcut::FINE) as usize, ((to * Offcut::FINE) as usize).min(wide));
+        let size = (last.checked_sub(first).filter(|w| *w > 0)?, tall + 2 * edge);
+        let pitch = w / (w / HOLES).round().max(1.0);
+        let pixel = |i: usize| {
+            let (x, y) = (first + i % size.0, i / size.0);
+            let cover = inside(x, y, wide, size.1, look::CORNERS * Offcut::FINE);
+            if (edge..edge + tall).contains(&y) {
+                let [r, g, b] = pictures[(y - edge) * wide + x].map(|v| (f32::from(v) * 0.32 + 11.0 * 0.68) as u8);
+                return [r, g, b, 255];
+            }
+            let (px, py) = ((x as f32 + 0.5) / Offcut::FINE, (y as f32 + 0.5) / Offcut::FINE);
+            let middle = if y < edge { band / 2.0 } else { h + band * 1.5 };
+            let hole = (px.rem_euclid(pitch) - pitch / 2.0).abs() < 2.0 && (py - middle).abs() < band * 0.27;
+            [48, 48, 48, if hole { 0 } else { (cover * 255.0) as u8 }]
+        };
+        Some(Offcut { size, pixels: (0..size.0 * size.1).map(pixel).collect() })
+    }
+
+    /// How much room it takes turned by `angle`.
+    pub fn room(&self, angle: f32) -> (f32, f32) {
+        let (w, h) = (self.size.0 as f32 / Offcut::FINE, self.size.1 as f32 / Offcut::FINE);
+        let (sin, cos) = (angle.sin().abs(), angle.cos().abs());
+        (w * cos + h * sin + 2.0, w * sin + h * cos + 2.0)
+    }
+
+    /// Turned clockwise by `angle` in a box of `w` by `h` pixels, with its middle at `middle`.
+    pub fn turned(&self, angle: f32, (w, h): (usize, usize), middle: (f32, f32), scale: f32) -> Option<Bitmap> {
+        let (sin, cos) = angle.sin_cos();
+        let fine = Offcut::FINE / scale;
+        let mut out = Vec::with_capacity(w * h * 4);
+        for i in 0..w * h {
+            let (px, py) = (((i % w) as f32 + 0.5 - middle.0) * fine, ((i / w) as f32 + 0.5 - middle.1) * fine);
+            let (x, y) = (px * cos + py * sin + self.size.0 as f32 / 2.0, py * cos - px * sin + self.size.1 as f32 / 2.0);
+            out.extend(self.at(x - 0.5, y - 0.5));
+        }
+        Bitmap::from_rgba(w as u32, h as u32, out)
+    }
+
+    /// Its colour at a place between four pixels. There is nothing outside of it.
+    fn at(&self, x: f32, y: f32) -> [u8; 4] {
+        let (w, h) = self.size;
+        if x <= -1.0 || y <= -1.0 || x >= w as f32 || y >= h as f32 {
+            return [0; 4];
+        }
+        let (left, top) = (x.floor(), y.floor());
+        let (fx, fy) = (x - left, y - top);
+        let mut sum = [0.0; 4];
+        for (dx, dy, part) in [(0, 0, (1.0 - fx) * (1.0 - fy)), (1, 0, fx * (1.0 - fy)), (0, 1, (1.0 - fx) * fy), (1, 1, fx * fy)] {
+            let (x, y) = (left as isize + dx, top as isize + dy);
+            if x < 0 || y < 0 || x >= w as isize || y >= h as isize {
+                continue;
+            }
+            let [r, g, b, a] = self.pixels[y as usize * w + x as usize].map(f32::from);
+            let light = a * part;
+            sum = [sum[0] + r * light, sum[1] + g * light, sum[2] + b * light, sum[3] + light];
+        }
+        let of = |v: f32| if sum[3] > 0.0 { (v / sum[3]) as u8 } else { 0 };
+        [of(sum[0]), of(sum[1]), of(sum[2]), sum[3] as u8]
+    }
 }
 
 /// Which of `frames` shows what was there `ago`.

@@ -3,12 +3,12 @@
 //! recycle bin.
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use cpui::{Bitmap, CursorIcon, IconName, Key, Rect, Sizing, Ui};
+use cpui::{Bitmap, CursorIcon, IconName, Key, Place, Rect, Sizing, Ui};
 
 use crate::config::{self, Clip};
-use crate::film::{self, Frame};
+use crate::film::{self, Frame, Offcut};
 use crate::frames::{Making, Reader};
 use crate::glow::Selection;
 use crate::look::{self, BLACK, HANDLE, RAISED, SOFT, SURFACE, WHITE};
@@ -31,6 +31,32 @@ const FINE: f32 = 1.5;
 const SHORTEST: f64 = 1.0;
 /// Less than a frame: what is shown at the end is the last frame that stays.
 const BEFORE: f64 = 0.004;
+
+/// What is cut off falls out of the window: points a second faster each second, how fast it moves
+/// aside, and how much later the piece after the end begins.
+const FALL: f32 = 2600.0;
+const ASIDE: f32 = 50.0;
+const LATER: f32 = 0.05;
+
+/// A piece of the film that is cut off, and between which places of the strip it was.
+struct Falling {
+    piece: Offcut,
+    from: f32,
+    to: f32,
+    /// After the end, and not before the start.
+    end: bool,
+}
+
+impl Falling {
+    /// How far it has come `secs` after the cut, and how it is turned: the end at the cut, which
+    /// nothing holds any more, goes first, and a short piece turns faster.
+    fn at(&self, secs: f32) -> ((f32, f32), f32) {
+        let t = (secs - if self.end { LATER } else { 0.0 }).max(0.0);
+        let side = if self.end { 1.0 } else { -1.0 };
+        let turn = (240.0 / (self.to - self.from)).clamp(0.8, 4.0);
+        ((side * ASIDE * t, FALL * t * t / 2.0), -side * turn * t * t)
+    }
+}
 
 /// A time that can be typed.
 #[derive(Default)]
@@ -64,6 +90,11 @@ pub struct Trim {
     /// By which point from the cut a grip is held.
     grip: Option<f32>,
     working: bool,
+    /// Since when what is cut off falls, until all of it is out of the window.
+    cut: Option<Instant>,
+    falling: Vec<Falling>,
+    /// The new clip is there, and the dialog waits only for what falls.
+    done: bool,
     /// The reader is closed, as an open file cannot be renamed.
     let_go: bool,
     error: Option<String>,
@@ -82,6 +113,58 @@ impl Trim {
         self.working
     }
 
+    /// Whether it can be changed no more, unless saving fails.
+    fn settled(&self) -> bool {
+        self.working || self.done
+    }
+
+    /// Lets what is not kept fall off the film.
+    fn let_fall(&mut self) {
+        let (Some((w, _)), Some(movie)) = (&self.strip, &self.movie) else { return };
+        let (w, secs) = (*w, movie.secs);
+        let place = |t: f64| (t / secs) as f32 * w;
+        // The rest is under the grips.
+        let grip = HANDLE + look::GAP;
+        let parts = [(0.0, place(self.from) - grip, false), (place(self.to) + grip, w, true)];
+        let piece = |(from, to, end): (f32, f32, bool)| {
+            let piece = (to - from > 1.0).then(|| Offcut::new(&self.frames, secs, (w, HEIGHT), BAND, (from, to), self.stock))??;
+            Some(Falling { piece, from, to, end })
+        };
+        self.falling = parts.into_iter().filter_map(piece).collect();
+        self.cut = (!self.falling.is_empty()).then(Instant::now);
+    }
+
+    /// Draws what falls off the strip at `strip`, over all of the window.
+    fn fall(&mut self, ui: &mut Ui<'_>, strip: Rect) {
+        let Some(cut) = self.cut else { return };
+        let (secs, scale, (wide, tall)) = (cut.elapsed().as_secs_f32(), ui.scale_factor(), ui.window_size());
+        let mut left = false;
+        ui.overlay(Place::At(0.0, 0.0)).size(wide, tall).overflow_hidden().children(|ui| {
+            for f in &self.falling {
+                let ((dx, dy), angle) = f.at(secs);
+                let (w, h) = f.piece.room(angle);
+                let (x, y) = (strip.x + HANDLE + (f.from + f.to) / 2.0 + dx, strip.y + strip.h / 2.0 + dy);
+                if y - h / 2.0 > tall {
+                    continue;
+                }
+                left = true;
+                // On whole pixels, with the part of one in the picture, so that it does not jerk.
+                let corner = |at: f32, size: f32| ((at - size / 2.0) * scale).floor();
+                let (cx, cy) = (corner(x, w), corner(y, h));
+                let size = ((w * scale).ceil() as usize + 1, (h * scale).ceil() as usize + 1);
+                let Some(picture) = f.piece.turned(angle, size, (x * scale - cx, y * scale - cy), scale) else { continue };
+                ui.key(f.end, |ui| {
+                    let (w, h) = (size.0 as f32 / scale, size.1 as f32 / scale);
+                    ui.stack().absolute().left(cx / scale).top(cy / scale).size(w, h).children(|ui| _ = ui.image(&picture).size(w, h));
+                });
+            }
+        });
+        if !left {
+            self.cut = None;
+        }
+        ui.request_repaint();
+    }
+
     fn new(path: PathBuf, stock: Stock, waker: cpui::Waker) -> Trim {
         let loading = Arc::new(Mutex::new(None));
         let (to, from) = (loading.clone(), path.clone());
@@ -90,7 +173,7 @@ impl Trim {
             *to.lock().unwrap() = Some(loaded);
         });
         let reader = read(&path, waker);
-        Trim { path, loading, movie: None, reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, stock, from: 0.0, to: 0.0, end: false, grip: None, working: false, let_go: false, error: None }
+        Trim { path, loading, movie: None, reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, stock, from: 0.0, to: 0.0, end: false, grip: None, working: false, cut: None, falling: Vec::new(), done: false, let_go: false, error: None }
     }
 
     fn load(&mut self, ui: &mut Ui<'_>) {
@@ -140,12 +223,12 @@ impl Trim {
     /// Returns whether to save, in place of the clip or not, and whether to open it.
     fn show(&mut self, ui: &mut Ui<'_>) -> (Option<bool>, bool) {
         self.load(ui);
-        if self.let_go && !self.working {
+        if self.let_go && !self.settled() {
             // The clip could not be replaced.
             (self.reader, self.let_go) = (read(&self.path, ui.waker()), false);
         }
         // While a time is typed, they move its caret.
-        if !self.working && !self.typed.iter().any(|t| t.open) {
+        if !self.settled() && !self.typed.iter().any(|t| t.open) {
             for (key, on) in [(Key::Left, false), (Key::Right, true)] {
                 if ui.take_key(key) {
                     self.step(on);
@@ -175,11 +258,11 @@ impl Trim {
                 if ui.button(t::cancel()).ghost().clicked() {
                     ui.close_dialog(DIALOG);
                 }
-                let idle = self.working || !self.changed();
+                let idle = self.settled() || !self.changed();
                 if ui.button(t::replace_clip()).disabled(idle).tooltip(t::replace_about()).clicked() {
                     save = Some(true);
                 }
-                let name = if self.working { t::trimming() } else { t::save_copy() };
+                let name = if self.settled() { t::trimming() } else { t::save_copy() };
                 if ui.button(name).primary().disabled(idle).clicked() {
                     save = Some(false);
                 }
@@ -212,7 +295,7 @@ impl Trim {
                 // The arrows are for the grips again.
                 ui.clear_focus();
             }
-            if let (Some(at), false) = (at, self.working) {
+            if let (Some(at), false) = (at, self.settled()) {
                 let last = std::mem::replace(&mut self.end, end);
                 self.set(at);
                 // Leaving it by taking the other grip or time does not take that back.
@@ -256,6 +339,7 @@ impl Trim {
         let secs = self.movie.as_ref().map_or(0.0, |m| m.secs);
         let place = |t: f64, w: f32| if secs > 0.0 { HANDLE + (t / secs) as f32 * (w - 2.0 * HANDLE) } else { HANDLE };
         let (from, to, end, ready) = (self.from, self.to, self.end, secs > 0.0);
+        let gone: Vec<(f32, f32)> = self.falling.iter().map(|f| (f.from, f.to)).collect();
         let area = ui.stack().w_fill().h(HEIGHT + 2.0 * BAND).children(|ui| {
             ui.row().fill().px(HANDLE).py(BAND).children(|ui| match &self.strip {
                 Some((w, strip)) => drop(ui.image(strip).size(*w, HEIGHT)),
@@ -270,6 +354,10 @@ impl Trim {
                 let lit = p.response().hovered() || p.response().pressed();
                 let all = Rect::new(HANDLE, 0.0, w - 2.0 * HANDLE, HEIGHT + 2.0 * BAND);
                 look::film(p, all, BAND, (place(from, w), place(to, w)), [Some(!end), Some(end)], lit, SURFACE);
+                // What is cut off is no longer there.
+                for (from, to) in &gone {
+                    p.rect(Rect::new(HANDLE + from, 0.0, to - from, all.h), SURFACE);
+                }
             })
         });
         let (x0, w) = (area.rect().x, area.rect().w);
@@ -290,8 +378,8 @@ impl Trim {
             self.strip = film::strip(&self.frames, secs, inner, HEIGHT, self.stock).map(|b| (inner, b));
             ui.request_repaint();
         }
-        if self.working {
-            return;
+        if self.settled() {
+            return self.fall(ui, area.rect());
         }
         if area.hovered() || area.pressed() {
             ui.set_cursor(CursorIcon::ResizeHorizontal);
@@ -383,8 +471,12 @@ impl Clipper {
         }
         // As it is by now: it could be renamed since, but not while the dialog is open.
         let clip = self.clips.iter().find(|c| c.path == trim.path);
-        if let (Some(in_place), Some(clip), Some(movie)) = (save, clip, &trim.movie) {
+        if let (Some(in_place), Some(clip), Some(movie)) = (save, clip, trim.movie.clone()) {
             (trim.working, trim.error) = (true, None);
+            if ui.theme().motion > 0.0 {
+                trim.let_fall();
+                ui.request_repaint();
+            }
             let reader = in_place.then(|| std::mem::replace(&mut trim.reader, Reader::closed()));
             let mut making = None;
             if in_place {
@@ -392,7 +484,7 @@ impl Clipper {
                 self.library.fold();
                 making = self.library.release(&clip.path);
             }
-            let (clip, movie) = (clip.clone(), movie.clone());
+            let clip = clip.clone();
             let (from, to, post, waker) = (trim.from, trim.to, self.post.clone(), ui.waker());
             std::thread::spawn(move || {
                 let result = if in_place {
@@ -406,6 +498,10 @@ impl Clipper {
                 waker.wake();
             });
         }
+        if trim.done && trim.cut.is_none() {
+            ui.request_repaint();
+            return;
+        }
         // Closed while it works, it goes on without the dialog.
         if ui.is_dialog_open(DIALOG) {
             self.library.trim = Some(trim);
@@ -416,8 +512,10 @@ impl Clipper {
         let dialog = self.library.trim.as_mut().filter(|t| t.working && t.path == from);
         match result {
             Ok(Trimmed { clip, old }) => {
-                if dialog.is_some() {
-                    self.library.trim = None;
+                match dialog {
+                    Some(t) if t.cut.is_some() => (t.working, t.done) = (false, true),
+                    Some(_) => self.library.trim = None,
+                    None => {}
                 }
                 self.new_face(&clip.path, clip.secs);
                 if let Some((old, recycled)) = old {
@@ -431,7 +529,10 @@ impl Clipper {
             Err(e) => {
                 let e = t::not_trimmed(e);
                 match dialog {
-                    Some(t) => (t.working, t.error) = (false, Some(e)),
+                    Some(t) => {
+                        (t.working, t.error, t.cut) = (false, Some(e), None);
+                        t.falling.clear();
+                    }
                     None => self.panel.error = Some(e),
                 }
             }
@@ -618,6 +719,58 @@ pub mod tests {
     }
 
     #[test]
+    fn what_is_cut_off_falls_before_the_dialog_closes() {
+        let frames: Vec<Frame> = (0..13).map(|i| film::tests::scene(f64::from(i) * 5.0)).collect();
+        let trim = example(frames, false, Stock::Grey);
+        let path = trim.path.clone();
+        let mut app = Clipper::new(None, true);
+        app.clips = vec![Clip { path: path.clone(), secs: 60.0, ..Clip::default() }];
+        app.panel.page = Page::Clips;
+        app.library.trim = Some(trim);
+        struct Open(Host, bool);
+        impl cpui::App for Open {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if !std::mem::replace(&mut self.1, true) {
+                    ui.open_dialog(DIALOG);
+                }
+                self.0.ui(ui);
+            }
+        }
+        let mut h = Harness::with(Setup::new().size(760.0, 720.0).motion(true), Open(Host(app), false));
+        h.settle();
+        let trim = |h: &mut Harness<Open>| h.app.0.0.library.trim.take().unwrap();
+        // If saving fails, the film is whole again.
+        let mut t = trim(&mut h);
+        t.let_fall();
+        assert_eq!((t.falling.len(), t.cut.is_some()), (2, true));
+        t.working = true;
+        h.app.0.0.library.trim = Some(t);
+        h.app.0.0.on_trimmed(&path, Err("x".into()));
+        h.frame();
+        let mut t = trim(&mut h);
+        assert_eq!((t.falling.len(), t.cut, t.working), (0, None, false));
+
+        t.let_fall();
+        t.working = true;
+        h.app.0.0.library.trim = Some(t);
+        let part = Clip { path: "part.mp4".into(), ..Clip::default() };
+        // As it is once the new clip is there.
+        let t = h.app.0.0.library.trim.as_mut().unwrap();
+        (t.working, t.done) = (false, true);
+        h.app.0.0.clips.push(part);
+        h.frame();
+        assert!(h.app.0.0.library.trim.is_some() && !h.app.0.0.trimming());
+        let began = Instant::now();
+        while h.app.0.0.library.trim.is_some() {
+            assert!(began.elapsed().as_secs() < 5);
+            std::thread::sleep(Duration::from_millis(10));
+            h.frame();
+        }
+        h.settle();
+        assert!(h.find(Role::Button, "Отмена").is_none());
+    }
+
+    #[test]
     fn times_are_understood() {
         assert_eq!(["1:05", "65", " 0:07,5 ", "2.5"].map(seconds), [Some(65.0), Some(65.0), Some(7.5), Some(2.5)]);
         assert_eq!(["", ":", "1:", "a", "-3", "1:2:3", "1.5:00", "+1"].map(seconds), [None; 8]);
@@ -632,7 +785,7 @@ pub mod tests {
         let large = (!frames.is_empty()).then(|| (0..768 * 432).map(|i| (i / 768 * 200 / 432 + i % 768 / 12) as u8).chain((0..768 * 432 / 2).map(|i| (100 + i % 384 / 5) as u8)).collect());
         let reader = Reader::still((768, 432), large, frames);
         let loading = Arc::default();
-        Trim { path, loading, to: 48.0, from: 14.0, movie: Some(Arc::new(movie)), reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, stock, end, grip: None, working: false, let_go: false, error: None }
+        Trim { path, loading, to: 48.0, from: 14.0, movie: Some(Arc::new(movie)), reader, typed: Default::default(), frames: Vec::new(), strip: None, cells: 0, large: None, stock, end, grip: None, working: false, cut: None, falling: Vec::new(), done: false, let_go: false, error: None }
     }
 
     /// Shows a real clip with the recorder's program and its libraries, which are looked for in

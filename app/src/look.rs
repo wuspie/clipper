@@ -87,11 +87,11 @@ pub fn timeline(ui: &mut Ui<'_>, height: f32, secs: f64, parts: &[Segment], kept
 
 /// How wide a grip is, and the empty place between it and what is cut off.
 pub const HANDLE: f32 = 14.0;
-const GAP: f32 = 4.0;
+pub const GAP: f32 = 4.0;
 /// Of the corners of a film.
-const CORNERS: f32 = 5.0;
+pub const CORNERS: f32 = 5.0;
 /// From one hole of a film to the next, about.
-const HOLES: f32 = 8.0;
+pub const HOLES: f32 = 8.0;
 
 /// Makes a strip of pictures a film, `at` being all of it, with edges `band` high above and below
 /// the pictures. What is `kept`, from one cut to the other, is lit, and the rest is dim. A grip is
