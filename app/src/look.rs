@@ -1,6 +1,6 @@
 //! The look shared by every window: black, white and what lies between. Nothing is told by hue,
 //! so meaning is in brightness and shape.
-use cpui::{Bitmap, Color, FillRule, FontSet, FontSpec, IconName, Painter, Path, Rect, Response, Sizing, Theme, Ui};
+use cpui::{Bitmap, Color, FillRule, FontSet, FontSpec, IconName, Painter, Path, Rect, Response, Sizing, Style, Theme, Ui};
 
 use crate::doctor::Level;
 use crate::recorder::Segment;
@@ -52,6 +52,62 @@ pub fn icon() -> Bitmap {
 /// Between the lines of small text that may take several. Left alone they are as far apart as from
 /// what stands above, and the text falls to pieces.
 pub const SMALL_LINE: f32 = 16.0;
+
+/// From 0 to 1 on a spring without bounce, as all that moves does, from the first time that `key` is
+/// drawn. With `there` it is at its goal from the start.
+pub fn arrive(ui: &mut Ui<'_>, key: impl std::hash::Hash + Copy, there: bool) -> f32 {
+    let first = ui.local_mut(("arrives", key), || true, |first| std::mem::replace(first, false));
+    if first && !there {
+        ui.snap_spring(("arrives", key), 0.0);
+    }
+    ui.spring(("arrives", key), 1.0)
+}
+
+/// Lets what is in a stack so far be seen only in part, from 0 to 1, by what lies `under` it. Opacity
+/// would do that to each box by itself, and those under others would shine through: a card has one in
+/// the colour of its border, and would be lighter on its way than when it is there.
+pub fn veil(ui: &mut Ui<'_>, light: f32, under: Color) {
+    if light < 1.0 {
+        let place = Style::stack().absolute().left(0).top(0).fill();
+        ui.stack().style(place).children(|ui| {
+            ui.canvas(Sizing::FILL, Sizing::FILL).pointer_events_none().paint(|p| {
+                let (w, h) = p.size();
+                p.rect(Rect::new(0.0, 0.0, w, h), under.alpha(1.0 - light));
+            });
+        });
+    }
+}
+
+/// Something that comes and goes between others in a column with a `gap`: it makes room for itself
+/// as it unfolds, and is drawn with what it showed last while it folds. It lies on the colour `under`.
+pub fn unfold<T: Clone + 'static>(ui: &mut Ui<'_>, key: &str, now: Option<T>, (gap, under): (f32, Color), f: impl FnOnce(&mut Ui<'_>, &T)) {
+    let open = now.is_some();
+    let turn = ui.spring(("unfold", key), if open { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
+    let last = ui.local_mut(("last", key), || None::<T>, |last| {
+        if open {
+            *last = now;
+        } else if turn <= 0.0 {
+            *last = None;
+        }
+        last.clone()
+    });
+    let Some(last) = last else { return };
+    let tall = ui.local(("tall", key), || 0.0f32);
+    let part = Style::column().w_fill();
+    let part = if turn < 1.0 { part.h(tall * turn).overflow_hidden() } else { part };
+    let (_, whole) = ui.column().style(part).mt(-gap * (1.0 - turn)).children(|ui| {
+        ui.stack().w_fill().children(|ui| {
+            let whole = ui.key(key, |ui| ui.column().w_fill().children_with_response(|ui| f(ui, &last)));
+            veil(ui, turn, under);
+            whole
+        })
+    });
+    let now = whole.rect().h;
+    if now != tall {
+        ui.local_mut(("tall", key), || 0.0f32, |tall| *tall = now);
+        ui.request_repaint();
+    }
+}
 
 /// What the buffer holds, from its start on the left to now on the right: games brighter than the
 /// screen, and the last `kept` seconds lit.
@@ -235,10 +291,12 @@ pub fn mark(ui: &mut Ui<'_>, level: Level) {
 
 /// Loudness from -60 dB to 0.
 pub fn meter(ui: &mut Ui<'_>, db: Option<f32>) {
+    let level = db.map_or(0.0, |db| ((db + 60.0) / 60.0).clamp(0.0, 1.0));
+    // It moves all the time, so only for someone who looks: a game may be running.
+    let level = if ui.window_focused() { ui.spring("level", level) } else { ui.snap_spring("level", level) };
     ui.canvas(72, 4).paint(|p| {
         let (w, h) = p.size();
         p.rounded(Rect::new(0.0, 0.0, w, h), 2.0, LINE);
-        let level = db.map_or(0.0, |db| ((db + 60.0) / 60.0).clamp(0.0, 1.0));
         if level > 0.0 {
             p.rounded(Rect::new(0.0, 0.0, (w * level).max(h), h), 2.0, SOFT);
         }
@@ -250,8 +308,9 @@ pub fn progress(ui: &mut Ui<'_>, percent: u32, name: &str) {
     let mut theme = ui.theme();
     // The rest of the bar has to be seen on a card.
     theme.muted = PICKED;
+    let done = ui.spring(("progress", name), percent as f32 / 100.0).clamp(0.0, 1.0);
     ui.with_theme(theme, |ui| {
-        ui.progress(f64::from(percent) / 100.0).w_fill().aria_label(name);
+        ui.progress(f64::from(done)).w_fill().aria_label(name);
     });
 }
 
@@ -284,12 +343,9 @@ enum WindowButton {
 
 const BUTTON: f32 = 30.0;
 
-fn paint_window_button(p: &mut Painter<'_>, kind: WindowButton, (hovered, pressed): (bool, bool)) {
-    let (back, front) = match (hovered, kind) {
-        (false, _) => (SURFACE, DIM),
-        (true, WindowButton::Close) => (WHITE, BLACK),
-        (true, _) => (PICKED, WHITE),
-    };
+fn paint_window_button(p: &mut Painter<'_>, kind: WindowButton, light: f32, pressed: bool) {
+    let (back, front) = if kind == WindowButton::Close { (WHITE, BLACK) } else { (PICKED, WHITE) };
+    let (back, front) = (SURFACE.mix(back, light), DIM.mix(front, light));
     // Pressed, it gives way a little.
     let inset = if pressed { 1.5 } else { 0.0 };
     p.rounded(Rect::new(inset, inset, BUTTON - 2.0 * inset, BUTTON - 2.0 * inset), BUTTON / 2.0, back);
@@ -317,11 +373,17 @@ pub fn window_buttons(ui: &mut Ui<'_>, over: &mut (bool, bool)) {
     let maximized = ui.window_maximized();
     ui.row().gap(4).items_center().children(|ui| {
         let plain = |ui: &mut Ui<'_>, kind, name: &str| {
+            let was = ui.local(("over", name), || false);
+            let light = ui.spring(("light", name), if was { 1.0 } else { 0.0 });
             let button = ui.canvas(BUTTON, BUTTON).focusable().rounded(BUTTON / 2.0).aria_label(name).aria_role(cpui::accesskit::Role::Button);
             let response = button.paint(|p| {
-                let r = p.response();
-                paint_window_button(p, kind, (r.hovered(), r.pressed()));
+                let pressed = p.response().pressed();
+                paint_window_button(p, kind, light, pressed);
             });
+            if response.hovered() != was {
+                ui.local_mut(("over", name), || false, |over| *over = !was);
+                ui.request_repaint();
+            }
             ui.tooltip_with(&response, name);
             response.clicked()
         };
@@ -334,8 +396,9 @@ pub fn window_buttons(ui: &mut Ui<'_>, over: &mut (bool, bool)) {
         unseen.control_height_sm = BUTTON;
         (unseen.foreground, unseen.muted) = (WHITE.alpha(0.0), WHITE.alpha(0.0));
         let was = *over;
+        let light = ui.spring("maximize", if was.0 { 1.0 } else { 0.0 });
         let button = ui.stack().size(BUTTON, BUTTON).children(|ui| {
-            ui.canvas(BUTTON, BUTTON).paint(|p| paint_window_button(p, WindowButton::Maximize { maximized }, was));
+            ui.canvas(BUTTON, BUTTON).paint(|p| paint_window_button(p, WindowButton::Maximize { maximized }, light, was.1));
             ui.with_theme(unseen, |ui| {
                 let name = if maximized { t::restore() } else { t::maximize() };
                 ui.button(name).icon(IconName::Plus).icon_only().small().ghost().tooltip(name).maximize_button().response()

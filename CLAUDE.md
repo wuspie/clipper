@@ -161,6 +161,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `app/src/icon.rs`: drawing the icon, for the app and for `build.rs`.
 - `app/src/look.rs`: theme, font and shared widgets. The look is black and white: meaning is told by brightness
   and shape, never by hue. Only pictures of clips may have colour, if the user chooses such a film.
+  What moves goes on a spring without bounce, `Ui::spring` at its usual pace, and stands still with `motion` 0.
 - `app/src/config.rs`: settings, the clip list on disk, file names, reading MP4 files.
 - `app/src/update.rs`: finding, downloading and installing new versions, and putting the old one back.
 - `app/src/net.rs`: downloading over HTTP, SHA-256 and signatures, with what Windows has.

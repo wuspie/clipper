@@ -39,7 +39,7 @@ const PLAIN: f32 = 36.0;
 const STEP: f64 = 15.0;
 const SHORTEST: f64 = 3.0;
 /// Seconds the window takes to appear, to shrink into the note, and the note to go.
-const ENTER: f32 = 0.14;
+const ENTER: f32 = 0.22;
 const SHRINK: f32 = 0.32;
 /// With pictures it takes longer: the film is cut, what is kept of it runs faster and faster into its
 /// last picture, and that is knocked away and lands in the note in an arc. When the film starts to
@@ -201,7 +201,7 @@ fn completion(text: &str, tags: &[String]) -> Option<String> {
 
 /// How far a spring without bounce (critically damped) has come after `t` seconds from rest: 99% of
 /// the way after `secs`, and never past its goal. By time and not by frames, so late ones do no harm.
-fn spring(t: f32, secs: f32) -> f32 {
+pub fn spring(t: f32, secs: f32) -> f32 {
     let x = SETTLE * (t / secs).max(0.0);
     if x >= REST { 1.0 } else { 1.0 - (1.0 + x) * (-x).exp() }
 }
@@ -276,10 +276,6 @@ fn wound(cut: f32, end: f32, wind: f32) -> f32 {
 /// of what is.
 const SETTLE: f32 = 6.64;
 const REST: f32 = 10.0;
-
-pub fn ease_out(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
-}
 
 impl Popup {
     pub fn new(id: u64, suggested: String, buffer_secs: f64, monitor: [i32; 4], film: bool, stock: Stock) -> Popup {
@@ -439,7 +435,7 @@ impl Popup {
         }
         let now = Instant::now();
         let still = ui.theme().motion == 0.0;
-        let part = |since: Instant, secs: f32| if still { 1.0 } else { ((now - since).as_secs_f32() / secs).min(1.0) };
+        let part = |since: Instant, secs: f32| if still { 1.0 } else { spring((now - since).as_secs_f32(), secs) };
         let enter = part(*self.shown.get_or_insert(now), ENTER);
         let (mut shrink, mut fade) = (0.0, 0.0);
         // How far the film is cut and wound up, before the window shrinks.
@@ -497,13 +493,13 @@ impl Popup {
         let text_left = ui.spring("note text", if room > 0.0 { SCRAP_TEXT } else { 14.0 });
         let tall = if self.film { CARD.1 } else { CARD.1 - PLAIN };
         let size = (CARD.0 + (note.0 - CARD.0) * shrink, tall + (note.1 - tall) * shrink);
-        let lift = 8.0 * (1.0 - ease_out(enter)) - 6.0 * fade;
+        let lift = 8.0 * (1.0 - enter) - 6.0 * fade;
         // Around the middle of the card, not of the window, which has room under it.
         let top = self.middle() - size.1 / 2.0;
         ui.stack().fill().children(|ui| {
         ui.column().fill().items_center().pt(top).translate(0, lift).children(|ui| {
             // Never quite unseen, for a frame drawn late would then show nothing.
-            let light = Style::stack().opacity(ease_out(enter).max(0.05) * (1.0 - fade));
+            let light = Style::stack().opacity(enter.max(0.05) * (1.0 - fade));
             let card = ui.stack().style(light).size(size.0, size.1).bg(BLACK).border(1, look::LINE).rounded(16).shadow_lg().drag_window();
             // Inside it, as what clips its content would clip its shadow too.
             card.children(|ui| ui.stack().fill().rounded(16).overflow_hidden().children(|ui| {
@@ -668,7 +664,7 @@ impl Popup {
         // Outside of what is kept, while there is room.
         let handle = (cut - HANDLE).max(0.0);
         self.handle = handle + HANDLE / 2.0;
-        let film = ui.animate("film", if self.strip.is_some() { 1.0 } else { 0.0 });
+        let film = ui.spring("film", if self.strip.is_some() { 1.0 } else { 0.0 });
         let area = ui.stack().size(STRIP.0, STRIP.1 + 2.0 * BAND).children(|ui| {
             ui.column().fill().py(BAND).children(|ui| {
                 // Empty until the pictures come.
@@ -772,7 +768,7 @@ impl Popup {
 
     /// What the clip will begin with, large, under the handle while that is held.
     fn closer(&mut self, ui: &mut Ui<'_>) {
-        let open = ui.animate("closer", if self.dragging && self.leaving.is_none() { 1.0 } else { 0.0 });
+        let open = ui.spring("closer", if self.dragging && self.leaving.is_none() { 1.0 } else { 0.0 });
         if open <= 0.0 {
             return;
         }
@@ -784,7 +780,7 @@ impl Popup {
         }
         let Some((_, large)) = &self.large else { return };
         // It grows out of the handle.
-        let part = 0.35 + 0.65 * ease_out(open);
+        let part = 0.35 + 0.65 * open;
         let (w, h) = (LARGE.0 * part, LARGE.1 * part);
         let left = BESIDE + (MARGIN + 20.0 + self.handle - w / 2.0).clamp(MARGIN, SIZE.0 - MARGIN - w);
         let place = Style::stack().absolute().left(left).top(OVER + SIZE.1 - MARGIN + 8.0).opacity(open);

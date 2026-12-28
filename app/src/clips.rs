@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cpui::{Align, Bitmap, IconName, Key, Motion, Rect, Response, Style, Ui};
+use cpui::{Align, Bitmap, IconName, Key, Rect, Response, Style, Ui};
 
 use crate::{Clipper, Message};
 use crate::config::{self, Clip, Config};
@@ -427,7 +427,9 @@ fn sum_row(ui: &mut Ui<'_>, s: &Sum, most: usize, tag: bool) -> Option<Act> {
             ui.row().w(170).children(|ui| {
                 ui.text(&name).font_medium().truncate();
             });
-            look::footage(ui, s.clips as f32 / most.max(1) as f32);
+            // The film runs out to its length as the page opens.
+            let part = look::arrive(ui, "film", false) * ui.spring("part", s.clips as f32 / most.max(1) as f32);
+            look::footage(ui, part);
             for (width, text, color) in [(74, clips_text(s.clips), WHITE), (92, long_text(s.secs), SOFT), (64, size_text(s.bytes), DIM)] {
                 ui.row().w(width).children(|ui| {
                     ui.spacer();
@@ -996,6 +998,7 @@ impl Clipper {
             if faces.len() > most {
                 faces.clear();
             }
+            let moves = moves(ui, &rows, &lines, grid, (card, tall), width);
             // Those out of sight have nothing to finish.
             open.iter_mut().for_each(|o| o.turn = 0.0);
             let key = |i: usize| match rows[lines[i].start] {
@@ -1004,11 +1007,15 @@ impl Clipper {
                 Row::Clip { clip, .. } => (2, clip.path.clone()),
             };
             ui.list(lines.len()).estimated_row_height(tall).fill().row_key(key).show(|ui, i| {
+                let (light, away) = moves[lines[i].start];
                 let (c, waits) = match rows[lines[i].start] {
-                    Row::Head(name, count) => return look::heading(ui, name, count, i > 0),
+                    Row::Head(name, count) => {
+                        ui.column().w_fill().translate(away.0, away.1).children(|ui| look::heading(ui, name, count, i > 0));
+                        return;
+                    }
                     Row::More(more) => {
                         let (name, icon) = if more > 0 { (t::more(more), IconName::ChevronDown) } else { (t::fewer().to_owned(), IconName::ChevronUp) };
-                        if ui.button(&name).icon(icon).ghost().clicked() {
+                        if ui.row().translate(away.0, away.1).children(|ui| ui.button(&name).icon(icon).ghost().clicked()) {
                             act = Some(Act::Waiting(more > 0));
                         }
                         return;
@@ -1027,15 +1034,20 @@ impl Clipper {
                 let together = |c: &Clip| if picked.iter().any(|p| p.path == c.path) { &picked[..] } else { &[] };
                 let unfold = |ui: &mut Ui<'_>, open: Option<&Open>| {
                     let target = if open.is_some_and(|o| o.stays) { 1.0 } else { 0.0 };
-                    ui.animate_with("unfold", target, Motion::new(0.26).cubic_bezier(0.2, 0.0, 0.0, 1.0))
+                    ui.spring("unfold", target).clamp(0.0, 1.0)
                 };
                 if grid {
+                    let place = lines[i].start;
                     let line: Vec<(&Clip, bool)> = rows[lines[i].clone()].iter().filter_map(|r| if let Row::Clip { clip, waits } = r { Some((*clip, *waits)) } else { None }).collect();
                     ui.column().w_fill().pb(GAP).children(|ui| {
                         ui.row().w_fill().gap(GAP).items_start().children(|ui| {
-                            for (c, waits) in &line {
+                            for (nth, (c, waits)) in line.iter().enumerate() {
+                                let (light, away) = moves[place + nth];
                                 let stays = open.iter().any(|o| o.stays && o.path == c.path);
-                                let chosen = ui.key(&c.path, |ui| clip_card(ui, c, face(&c.path).as_ref(), (card, stays), &known, together(c), (*waits, shrinking)));
+                                let chosen = ui.key(&c.path, |ui| {
+                                    let style = Style::column().opacity(light);
+                                    ui.column().style(style).w(card).translate(away.0, away.1).children(|ui| clip_card(ui, c, face(&c.path).as_ref(), (card, stays), &known, together(c), (*waits, shrinking)))
+                                });
                                 act = chosen.or(act.take());
                             }
                         });
@@ -1056,7 +1068,8 @@ impl Clipper {
                 let face = face(&c.path);
                 let open = open.iter_mut().find(|o| o.path == c.path);
                 let turn = unfold(ui, open.as_deref());
-                let (_, chosen) = ui.column().w_fill().bg(SURFACE.alpha(turn)).rounded(14).children(|ui| {
+                let style = Style::column().opacity(light);
+                let (_, chosen) = ui.column().style(style).w_fill().translate(away.0, away.1).children(|ui| ui.column().w_fill().bg(SURFACE.alpha(turn)).rounded(14).children(|ui| {
                     let large = open.as_ref().and_then(|o| o.large.as_ref());
                     let chosen = clip_row(ui, c, large.or(face.as_ref()), turn, &known, together(c), (waits, shrinking));
                     if let Some(open) = open {
@@ -1064,7 +1077,7 @@ impl Clipper {
                         details(ui, c, open, None);
                     }
                     ((), chosen)
-                });
+                }));
                 act = chosen.or(act.take());
             });
             self.library.open.retain(|o| o.stays || o.turn > 0.0);
@@ -1073,28 +1086,29 @@ impl Clipper {
             }
         }
         let mut unpick = false;
-        if !picked.is_empty() {
+        let sum = (!picked.is_empty()).then(|| t::picked_clips(clips_text(picked.len()), size_text(picked.iter().map(|c| c.bytes).sum())));
+        look::unfold(ui, "picked", sum, (12.0, look::BLACK), |ui, sum| {
             ui.row().w_fill().p(8).pl(14).gap(8).items_center().bg(SURFACE).border(1, LINE).rounded(14).children(|ui| {
-                let bytes = picked.iter().map(|c| c.bytes).sum();
-                ui.text(t::picked_clips(clips_text(picked.len()), size_text(bytes))).text_color(SOFT).w_fill().truncate();
+                ui.text(sum).text_color(SOFT).w_fill().truncate();
                 let tags = ui.button(t::tags()).icon(IconName::Tag).response();
                 act = ui.dropdown_menu(&tags).align(Align::End).children(|ui| tag_choices(ui, &picked, &known, Act::AddTags)).flatten().or(act.take());
-                if ui.button(t::to_bin()).icon(IconName::Trash).clicked() {
+                if ui.button(t::to_bin()).icon(IconName::Trash).clicked() && !picked.is_empty() {
                     act = Some(Act::Delete(picked.iter().map(|c| c.path.clone()).collect()));
                 }
                 unpick = ui.button(t::unpick()).icon(IconName::Close).icon_only().ghost().tooltip(t::unpick()).clicked();
             });
-        }
+        });
         let mut give_up = false;
-        if let Some(s) = &self.shrink {
+        let shrinks = self.shrink.as_ref().map(|s| (s.title.clone(), s.percent));
+        look::unfold(ui, "shrink", shrinks, (12.0, look::BLACK), |ui, (title, percent)| {
             ui.row().w_fill().p(8).pl(14).gap(8).items_center().bg(SURFACE).border(1, LINE).rounded(14).children(|ui| {
                 ui.column().w_fill().gap(6).children(|ui| {
-                    ui.text(t::shrinking(&s.title, s.percent)).text_color(SOFT).tabular_nums(true).w_fill().truncate();
-                    look::progress(ui, s.percent, t::for_discord());
+                    ui.text(t::shrinking(title, *percent)).text_color(SOFT).tabular_nums(true).w_fill().truncate();
+                    look::progress(ui, *percent, t::for_discord());
                 });
                 give_up = ui.button(t::cancel()).ghost().clicked();
             });
-        }
+        });
         if give_up {
             self.shrink = None;
         }
@@ -1228,14 +1242,8 @@ fn picture(ui: &mut Ui<'_>, c: &Clip, picture: Option<&Bitmap>, turn: f32, picke
     let (w, h) = (SMALL.0 + (LARGE.0 - SMALL.0) * grow, SMALL.1 + (LARGE.1 - SMALL.1) * grow);
     let top = (ROW - SMALL.1) / 2.0;
     ui.stack().absolute().left(8).top(top + (ROW - top) * drop).size(w, h).bg(RAISED).rounded(8).children(|ui| {
-        if let Some(picture) = picture {
-            ui.image(picture).size(w, h).alt(t::clip_frame());
-        } else {
-            look::leader(ui, (w, h), turn);
-        }
-        if picked {
-            check(ui, 4.0);
-        }
+        developed(ui, picture, (w, h), turn);
+        check(ui, 4.0, picked);
         // Unfolded, the length is among the details.
         if turn >= 1.0 {
             return;
@@ -1255,12 +1263,61 @@ fn picture(ui: &mut Ui<'_>, c: &Clip, picture: Option<&Bitmap>, turn: f32, picke
     });
 }
 
-/// The mark of a clip that is selected, this far from the corner of its picture.
-fn check(ui: &mut Ui<'_>, at: f32) {
+/// The picture of a clip, which comes out of the leader once it is made.
+fn developed(ui: &mut Ui<'_>, picture: Option<&Bitmap>, (w, h): (f32, f32), open: f32) {
+    let light = ui.spring("developed", if picture.is_some() { 1.0 } else { 0.0 });
+    let Some(picture) = picture else { return look::leader(ui, (w, h), open) };
+    if light < 1.0 {
+        look::leader(ui, (w, h), open);
+    }
+    ui.stack().style(Style::stack().absolute().left(0).top(0).opacity(light)).size(w, h).children(|ui| {
+        ui.image(picture).size(w, h).alt(t::clip_frame());
+    });
+}
+
+/// How each of `rows` is drawn while the list changes: how bright, as new ones appear, and how far
+/// from its place, as the others go there from where they were.
+fn moves(ui: &mut Ui<'_>, rows: &[Row<'_>], lines: &[Range<usize>], grid: bool, (card, tall): (f32, f32), width: f32) -> Vec<(f32, (f32, f32))> {
+    // A list that was not seen before comes in as a whole.
+    let fresh = ui.local_mut("listed", || true, |fresh| std::mem::replace(fresh, false));
+    let mut out = Vec::with_capacity(rows.len());
+    let mut y = 0.0;
+    for (n, line) in lines.iter().enumerate() {
+        for i in line.clone() {
+            let x = (i - line.start) as f32 * (card + GAP);
+            let name: (u8, &Path) = match &rows[i] {
+                Row::Head(name, _) => (0, Path::new(*name)),
+                Row::More(_) => (1, Path::new("")),
+                Row::Clip { clip, .. } => (2, &clip.path),
+            };
+            // In a window of another width all have other places at once.
+            let key = (name, grid, width as i32);
+            // No further than from just out of sight.
+            let from = |now: f32, to: f32, most: f32| (now - to).clamp(-most, most);
+            let away = (from(ui.spring((key, "x"), x), x, width), from(ui.spring((key, "y"), y), y, 2.0 * tall));
+            out.push((look::arrive(ui, name, fresh), away));
+        }
+        y += match rows[line.start] {
+            Row::Head(..) => if n > 0 { 44.0 } else { 28.0 },
+            Row::More(_) => 34.0,
+            Row::Clip { .. } => tall,
+        };
+    }
+    out
+}
+
+/// The mark of a clip that is `picked`, this far from the corner of its picture. It grows out of its
+/// middle.
+fn check(ui: &mut Ui<'_>, at: f32, picked: bool) {
+    let part = ui.spring("check", if picked { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
+    if part <= 0.0 {
+        return;
+    }
     ui.stack().absolute().left(at).top(at).size(18, 18).children(|ui| {
         ui.canvas(18, 18).pointer_events_none().aria_label(t::picked()).paint(|p| {
-            p.rounded(Rect::new(0.0, 0.0, 18.0, 18.0), 9.0, WHITE);
-            p.icon(IconName::Check, Rect::new(3.0, 3.0, 12.0, 12.0), look::BLACK);
+            let middle = |size: f32| Rect::new(9.0 - size / 2.0, 9.0 - size / 2.0, size, size);
+            p.rounded(middle(18.0 * part), 9.0 * part, WHITE);
+            p.icon(IconName::Check, middle(12.0 * part), look::BLACK);
         });
     });
 }
@@ -1347,14 +1404,8 @@ fn clip_card(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, (width, stays): (
     let tall = width * 9.0 / 16.0;
     let (_, card) = ui.column().w(width).rounded(10).bg(back).hover(|s| s.bg(over)).children_with_response(|ui| {
         ui.stack().size(width, tall).bg(RAISED).rounded(10).children(|ui| {
-            if let Some(face) = face {
-                ui.image(face).size(width, tall).alt(t::clip_frame());
-            } else {
-                look::leader(ui, (width, tall), 0.0);
-            }
-            if !picked.is_empty() {
-                check(ui, 8.0);
-            }
+            developed(ui, face, (width, tall), 0.0);
+            check(ui, 8.0, !picked.is_empty());
             let length = nlu::clock_text(c.length());
             if face.is_none() {
                 ui.row().fill().items_center().justify_center().children(|ui| {
@@ -1804,6 +1855,65 @@ mod tests {
         h.settle();
         assert!(h.find(Role::Label, "0.mp4").is_none() && h.app.0.library.open.is_empty());
         assert_eq!(h.get(Role::Image, "Кадр клипа").rect(), small);
+    }
+
+    #[test]
+    fn what_changes_moves_to_its_place_without_passing_it() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        for grid in [false, true] {
+            let mut app = Clipper::new(None, true);
+            app.config.lock().unwrap().grid = grid;
+            app.clips = ["Первый", "Второй", "Третий"].iter().enumerate().map(|(i, name)| clip(Path::new(&format!("{i}.mp4")), name, &[], &["Roblox"], 30.0)).collect();
+            app.panel.page = Page::Clips;
+            let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0).motion(true), Host(app));
+            let place = |h: &cpui_test::Harness<Host>, name: &str| {
+                let r = h.get(Role::Label, name).rect();
+                (r.x, r.y)
+            };
+            // A window just opened has all in its place.
+            let (first, last) = (place(&h, "Третий"), place(&h, "Первый"));
+            h.settle();
+            assert_eq!((place(&h, "Третий"), place(&h, "Первый")), (first, last));
+
+            // The others close up on the one that is gone.
+            let between = place(&h, "Второй");
+            h.app.0.clips.remove(1);
+            h.frame();
+            let mut way = vec![place(&h, "Первый")];
+            for _ in 0..60 {
+                h.advance(Duration::from_millis(16));
+                way.push(place(&h, "Первый"));
+            }
+            assert_eq!((way[0], way[60]), (last, between));
+            let to = |r: &(f32, f32)| if grid { r.0 } else { r.1 };
+            assert!(way.iter().rev().is_sorted_by(|a, b| to(a) <= to(b)) && to(&way[5]) < to(&last) && to(&way[5]) > to(&between));
+
+            // The bar of those selected folds with what it told, and does nothing any more.
+            h.app.0.library.picked.insert("0.mp4".into());
+            h.settle();
+            let find = |h: &cpui_test::Harness<Host>| h.all(Role::Label).iter().any(|l| l.name().is_some_and(|n| n.contains("1 клип")));
+            assert!(find(&h));
+            h.app.0.library.unpick();
+            h.frame();
+            h.advance(Duration::from_millis(16));
+            assert!(find(&h));
+            h.settle();
+            assert!(!find(&h));
+
+            // Another page comes in from the side of its tab.
+            h.app.0.panel.page = Page::Doctor;
+            h.frame();
+            let from = h.all(Role::Label).iter().map(|l| l.rect().x).fold(f32::MAX, f32::min);
+            h.settle();
+            let to = h.all(Role::Label).iter().map(|l| l.rect().x).fold(f32::MAX, f32::min);
+            assert!(from < to, "{from} {to}");
+        }
     }
 
     #[test]

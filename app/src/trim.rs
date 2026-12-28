@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cpui::{Bitmap, CursorIcon, IconName, Key, Place, Rect, Sizing, Ui};
+use cpui::{Bitmap, CursorIcon, IconName, Key, Place, Rect, Sizing, Spring, Ui};
 
 use crate::config::{self, Clip};
 use crate::film::{self, Frame, Offcut};
@@ -339,6 +339,15 @@ impl Trim {
         let secs = self.movie.as_ref().map_or(0.0, |m| m.secs);
         let place = |t: f64, w: f32| if secs > 0.0 { HANDLE + (t / secs) as f32 * (w - 2.0 * HANDLE) } else { HANDLE };
         let (from, to, end, ready) = (self.from, self.to, self.end, secs > 0.0);
+        // The grips go on a spring to where the keys or a typed time put them, and closer to a pointer
+        // that holds one. Not from nowhere, and what is cut off falls from where it is.
+        let shown = |ui: &mut Ui<'_>, key: &str, at: f64| {
+            let stiff = if self.grip.is_some() { 60.0 } else { 25.0 };
+            let part = if secs > 0.0 { (at / secs) as f32 } else { 0.0 };
+            let part = if self.settled() { ui.snap_spring(key, part) } else { ui.spring_with(key, part, Spring::critically_damped().frequency(stiff)) };
+            f64::from(part) * secs
+        };
+        let lies = if ready { (shown(ui, "from", from), shown(ui, "to", to)) } else { (from, to) };
         let gone: Vec<(f32, f32)> = self.falling.iter().map(|f| (f.from, f.to)).collect();
         let area = ui.stack().w_fill().h(HEIGHT + 2.0 * BAND).children(|ui| {
             ui.row().fill().px(HANDLE).py(BAND).children(|ui| match &self.strip {
@@ -353,7 +362,7 @@ impl Trim {
                 }
                 let lit = p.response().hovered() || p.response().pressed();
                 let all = Rect::new(HANDLE, 0.0, w - 2.0 * HANDLE, HEIGHT + 2.0 * BAND);
-                look::film(p, all, BAND, (place(from, w), place(to, w)), [Some(!end), Some(end)], lit, SURFACE);
+                look::film(p, all, BAND, (place(lies.0, w), place(lies.1, w)), [Some(!end), Some(end)], lit, SURFACE);
                 // What is cut off is no longer there.
                 for (from, to) in &gone {
                     p.rect(Rect::new(HANDLE + from, 0.0, to - from, all.h), SURFACE);

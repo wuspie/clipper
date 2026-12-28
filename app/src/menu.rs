@@ -20,7 +20,7 @@ const ROW: f32 = 36.0;
 const LINE: f32 = 9.0;
 /// How far the card stays from the edges of the screen and the taskbar.
 const GAP: f32 = 8.0;
-const ENTER: f32 = 0.12;
+const ENTER: f32 = 0.2;
 
 /// Where the menu was asked for, in physical pixels, until that is read.
 static ASKED: Mutex<Option<(i32, i32)>> = Mutex::new(None);
@@ -152,11 +152,10 @@ impl Menu {
             self.place(ui, card);
         }
         let since = self.shown.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
-        let enter = if ui.theme().motion == 0.0 { 1.0 } else { (since / ENTER).min(1.0) };
+        let enter = if ui.theme().motion == 0.0 { 1.0 } else { popup::spring(since, ENTER) };
         if enter < 1.0 {
             ui.request_repaint();
         }
-        let enter = popup::ease_out(enter);
 
         let mut pick = ui.take_key(Key::Escape).then_some(Pick::Nothing);
         let rows = self.rows();
@@ -244,17 +243,18 @@ fn corner(at: (f32, f32), card: (f32, f32), area: Rect) -> (f32, f32) {
 }
 
 fn row(ui: &mut Ui<'_>, width: f32, icon: IconName, name: &str, keys: &str, picked: bool) -> cpui::Response {
+    let light = ui.spring(("light", name), if picked { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
     ui.canvas(width, ROW).rounded(9).aria_label(name).aria_role(Role::MenuItem).paint(|p| {
-        if picked {
+        if light > 0.0 {
             let inset = if p.response().pressed() { 1.0 } else { 0.0 };
-            p.rounded(Rect::new(inset, inset, width - 2.0 * inset, ROW - 2.0 * inset), 9.0, PICKED);
+            p.rounded(Rect::new(inset, inset, width - 2.0 * inset, ROW - 2.0 * inset), 9.0, PICKED.alpha(light));
         }
         // The line of Inter is 1.21 times as tall as its size.
         let top = |size: f32| (ROW - size * 1.21) / 2.0;
-        p.icon(icon, Rect::new(11.0, (ROW - 16.0) / 2.0, 16.0, 16.0), if picked { WHITE } else { SOFT });
+        p.icon(icon, Rect::new(11.0, (ROW - 16.0) / 2.0, 16.0, 16.0), SOFT.mix(WHITE, light));
         p.text(Font::ui(14.0).weight(FontWeight(500)), (38.0, top(14.0)), name, WHITE);
         let small = Font::ui(12.0);
-        p.text(small, (width - 12.0 - p.measure(small, keys), top(12.0)), keys, if picked { SOFT } else { DIM });
+        p.text(small, (width - 12.0 - p.measure(small, keys), top(12.0)), keys, DIM.mix(SOFT, light));
     })
 }
 

@@ -9,7 +9,7 @@ use crate::Clipper;
 use crate::config::Config;
 use crate::doctor::{self, Check, Facts, Fix, Level};
 use crate::glow::{self, Selection};
-use crate::look::{self, DIM, LINE, RAISED, SOFT, SURFACE, WHITE};
+use crate::look::{self, BLACK, DIM, LINE, RAISED, SOFT, SURFACE, WHITE};
 use crate::stock::Stock;
 use crate::text as t;
 use crate::update::{self, State};
@@ -37,6 +37,10 @@ pub struct Panel {
     recording: Option<Hotkey>,
     /// The maximize button is hovered and pressed.
     maximize: (bool, bool),
+    /// What was shown last: the page, whether the clips were in a grid, and whether they were those of
+    /// the recycle bin. And from where the present one came in.
+    was: Option<(Page, bool, bool)>,
+    side: (f32, f32),
 }
 
 impl Panel {
@@ -45,6 +49,8 @@ impl Panel {
             folder_selection: Selection::default(),
             recording: None,
             maximize: (false, false),
+            was: None,
+            side: (0.0, 0.0),
             page: Page::Doctor,
             draft: config.clone(),
             folder: config.folder.display().to_string(),
@@ -148,24 +154,44 @@ impl Clipper {
                 ui.spacer();
                 look::window_buttons(ui, &mut self.panel.maximize);
             });
-            ui.column().fill().px(20).pt(4).pb(16).gap(12).children(|ui| {
-                if let Some(error) = self.panel.error.clone() {
-                    ui.row().w_fill().px(12).py(8).gap(10).items_center().bg(SURFACE).border(1, WHITE).rounded(12).children(|ui| {
-                        look::mark(ui, Level::Bad);
-                        ui.text(error).w_fill();
-                        if ui.button(t::close()).icon(IconName::Close).icon_only().small().ghost().clicked() {
-                            self.panel.error = None;
-                        }
+            let came = self.arrival(ui);
+            let away = (self.panel.side.0 * (1.0 - came), self.panel.side.1 * (1.0 - came));
+            ui.stack().fill().children(|ui| {
+                ui.column().fill().px(20).pt(4).pb(16).gap(12).translate(away.0, away.1).children(|ui| {
+                    look::unfold(ui, "error", self.panel.error.clone(), (12.0, BLACK), |ui, error| {
+                        ui.row().w_fill().px(12).py(8).gap(10).items_center().bg(SURFACE).border(1, WHITE).rounded(12).children(|ui| {
+                            look::mark(ui, Level::Bad);
+                            ui.text(error).w_fill();
+                            if ui.button(t::close()).icon(IconName::Close).icon_only().small().ghost().clicked() {
+                                self.panel.error = None;
+                            }
+                        });
                     });
-                }
-                match self.panel.page {
-                    Page::Doctor => self.doctor_ui(ui),
-                    Page::Clips => self.clips_ui(ui),
-                    Page::Stats => self.stats_ui(ui),
-                    Page::Settings => self.settings_ui(ui),
-                }
+                    match self.panel.page {
+                        Page::Doctor => self.doctor_ui(ui),
+                        Page::Clips => self.clips_ui(ui),
+                        Page::Stats => self.stats_ui(ui),
+                        Page::Settings => self.settings_ui(ui),
+                    }
+                });
+                look::veil(ui, came, BLACK);
             });
         });
+    }
+
+    /// How far what is shown has come in, from 0 to 1. It is there at once in a window just opened.
+    fn arrival(&mut self, ui: &mut Ui<'_>) -> f32 {
+        let page = self.panel.page;
+        let clips = page == Page::Clips;
+        let now = (page, clips && self.config().grid, clips && self.library.in_bin);
+        if let Some(was) = self.panel.was.replace(now).filter(|was| *was != now) {
+            const FAR: f32 = 28.0;
+            // From the side of its tab; the bin is behind the clips, and a list becomes a grid in its place.
+            let on = if was.0 != page { page as u8 > was.0 as u8 } else { now.2 };
+            self.panel.side = if was.0 == page && was.2 == now.2 { (0.0, 10.0) } else { (if on { FAR } else { -FAR }, 0.0) };
+            ui.snap_spring("page", 0.0);
+        }
+        ui.spring("page", 1.0)
     }
 
     fn doctor_ui(&mut self, ui: &mut Ui<'_>) {
@@ -201,7 +227,7 @@ impl Clipper {
                             ui.text(t::now()).text_sm().muted();
                         });
                     });
-                    if let Some(result) = &self.test {
+                    look::unfold(ui, "test", self.test.clone(), (10.0, SURFACE), |ui, result| {
                         let (level, text) = match result {
                             Ok(text) => (Level::Good, text),
                             Err(text) => (Level::Bad, text),
@@ -210,7 +236,7 @@ impl Clipper {
                             look::mark(ui, level);
                             ui.text(text).w_fill();
                         });
-                    }
+                    });
                 });
                 let wrong = |c: &&Check| matches!(c.level, Level::Bad | Level::Warning);
                 let first: Vec<&Check> = checks.iter().filter(wrong).collect();
@@ -415,17 +441,19 @@ impl Clipper {
         }
         self.panel.draft.folder = PathBuf::from(self.panel.folder.trim());
         let old = self.config();
-        if self.panel.draft == old {
-            return;
-        }
+        let changed = (self.panel.draft != old).then(|| self.panel.draft.needs_restart(&old));
+        look::unfold(ui, "changed", changed, (12.0, BLACK), |ui, clears| self.changed_ui(ui, *clears));
+    }
+
+    /// What to do with changed settings. It is still seen for a moment after that is done.
+    fn changed_ui(&mut self, ui: &mut Ui<'_>, clears: bool) {
         // As wide as the cards, which leave room for the scroll bar.
         ui.row().w_fill().mr(4).p(8).pl(14).gap(8).items_center().bg(SURFACE).border(1, LINE).rounded(14).children(|ui| {
-            let clears = self.panel.draft.needs_restart(&old);
             ui.text(if clears { t::will_restart() } else { t::changed() }).text_color(SOFT).w_fill().truncate();
             if ui.button(t::revert()).ghost().clicked() {
                 self.open_settings();
             }
-            if ui.button(t::apply()).primary().disabled(self.panel.folder.trim().is_empty()).clicked() {
+            if ui.button(t::apply()).primary().disabled(self.panel.folder.trim().is_empty()).clicked() && self.panel.draft != self.config() {
                 let result = self.apply(self.panel.draft.clone());
                 self.panel.error = result.err().or_else(|| self.hotkey_error.clone()).or_else(|| self.quick_error.clone());
                 self.panel.looked = None;
@@ -671,6 +699,32 @@ mod tests {
         assert!(h.find(Role::ProgressIndicator, "Обновления").is_none());
     }
 
+    #[test]
+    fn a_page_is_never_lighter_on_its_way_than_when_it_is_there() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        let mut app = Clipper::new(None, true);
+        app.panel.page = Page::Stats;
+        let mut target = cpui::Offscreen::with_fonts(760.0, 720.0, 1.0, &look::fonts()).unwrap();
+        let mut ctx = cpui::Context::new(look::theme());
+        let mut host = Host(app);
+        ctx.frame(&mut target, &mut host);
+        host.0.panel.page = Page::Settings;
+        // Of a card, where nothing is written.
+        let mut way = Vec::new();
+        for _ in 0..40 {
+            ctx.frame(&mut target, &mut host);
+            let s = target.snapshot();
+            way.push(s.pixels[104 * s.width as usize + 440].to_le_bytes()[1]);
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        assert!(way.is_sorted() && way[0] < way[39] && way[39] == 0x14, "{way:?}");
+    }
+
     /// Draws every screen with the system's fonts into the folder `OUT`, as raw BGRA:
     /// `OUT=folder cargo test pictures -- --ignored`. `TAG=de` draws them in another language,
     /// `COLOR=1` with pictures in colour.
@@ -715,7 +769,9 @@ mod tests {
             if !matches!(screen, Screen::Panel(_)) {
                 target = target.transparent(true);
             }
-            let mut ctx = cpui::Context::new(look::theme());
+            // The pages as they are once all is in its place.
+            let motion = if matches!(screen, Screen::Panel(_)) { 0.0 } else { look::theme().motion };
+            let mut ctx = cpui::Context::new(cpui::Theme { motion, ..look::theme() });
             for _ in 0..4 {
                 ctx.frame(&mut target, screen);
                 if matches!(screen, Screen::Popup(_) | Screen::Menu(_)) {

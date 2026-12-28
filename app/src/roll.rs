@@ -8,8 +8,9 @@ use crate::look::{BLACK, WHITE};
 
 #[derive(Default)]
 pub struct Rolling {
-    /// What each place shows, from the right; between two digits while it rolls.
-    places: Vec<f32>,
+    /// What each place shows, from the right, between two digits while it rolls, and how fast that
+    /// changes.
+    places: Vec<(f32, f32)>,
     last: Option<Instant>,
 }
 
@@ -21,7 +22,7 @@ impl Rolling {
         let widths: Vec<f32> = text.chars().map(|c| ui.font_system().measure(font, c.encode_utf8(&mut [0; 4]))).collect();
         let now = Instant::now();
         let dt = self.last.replace(now).map_or(0.0, |t| (now - t).as_secs_f32().min(0.034));
-        let part = if ui.theme().motion == 0.0 { 1.0 } else { 1.0 - (-dt * 16.0).exp() };
+        let still = ui.theme().motion == 0.0;
         let mut moving = false;
         let shown: Vec<(char, f32)> = text
             .chars()
@@ -30,15 +31,18 @@ impl Rolling {
             .map(|(i, c)| {
                 let to = c.to_digit(10).map_or(0.0, |d| d as f32);
                 if self.places.len() <= i {
-                    self.places.push(to);
+                    self.places.push((to, 0.0));
                 }
-                let place = &mut self.places[i];
-                *place += (to - *place) * part;
-                if (to - *place).abs() < 0.01 {
-                    *place = to;
-                }
-                moving |= *place != to;
-                (c, *place)
+                // A spring without bounce, as elsewhere.
+                const STIFF: f32 = 25.0;
+                let (at, speed) = self.places[i];
+                let (far, left) = (at - to, (-STIFF * dt).exp());
+                let pull = (speed + STIFF * far) * dt;
+                let (far, speed) = ((far + pull) * left, (speed - STIFF * pull) * left);
+                let there = still || far.abs() < 0.01 && speed.abs() < 0.1;
+                self.places[i] = if there { (to, 0.0) } else { (to + far, speed) };
+                moving |= !there;
+                (c, self.places[i].0.max(0.0))
             })
             .collect();
         self.places.truncate(shown.len());
