@@ -114,6 +114,8 @@ pub struct Clipper {
     status_at: Instant,
     fatal: Option<String>,
     monitors: Vec<(String, String)>,
+    /// As they were when the recorder last started.
+    screens: Vec<system::Screen>,
     microphones: Vec<(String, String)>,
     failed_encoders: Vec<String>,
     /// Loudest sound of each track, and when it was heard.
@@ -184,6 +186,7 @@ impl Clipper {
             status_at: Instant::now(),
             fatal: None,
             monitors: Vec::new(),
+            screens: Vec::new(),
             microphones: Vec::new(),
             failed_encoders: Vec::new(),
             sound: [None; 4],
@@ -453,6 +456,7 @@ impl Clipper {
                     std::thread::spawn(|| update::clean(&config::base()));
                 }
                 (self.monitors, self.microphones, self.failed_encoders) = (monitors, microphones, failed_encoders);
+                self.screens = system::screens();
                 self.send_scene();
                 if self.locked {
                     self.send(json!({ "cmd": "pause", "on": true }));

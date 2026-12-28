@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::mp4::boxes;
+use crate::system::Screen;
 use crate::text as t;
 
 /// What the user said about a program, by the name of its file in lower case.
@@ -85,6 +86,26 @@ fn clip_list() -> PathBuf {
     base().join(name)
 }
 
+/// The widest picture: more than this some video cards do not encode as H.264, which is what is left
+/// when the format asked for fails.
+const WIDEST: u32 = 4096;
+/// The narrowest one, as encoders have a least width too.
+const NARROWEST: u32 = 256;
+
+/// The size to record a screen of `screen` pixels in: `height` tall and with its proportions, or 16:9
+/// if they are not known. Only one that would be too wide is made less tall, to keep them.
+pub fn picture_size(height: u32, screen: Option<(u32, u32)>) -> (u32, u32) {
+    let (w, h) = screen.filter(|(w, h)| *w > 0 && *h > 0).unwrap_or((16, 9));
+    let (w, h, tall) = (u64::from(w), u64::from(h), u64::from(height));
+    // Encoders want even sides.
+    let even = |side: u64| side as u32 / 2 * 2;
+    let wide = tall * w / h;
+    if wide > u64::from(WIDEST) {
+        return (WIDEST, even(u64::from(WIDEST) * h / w).max(2));
+    }
+    (even(wide).max(NARROWEST), even(tall))
+}
+
 impl Config {
     pub fn load() -> Config {
         let path = base().join("clipper.json");
@@ -103,11 +124,17 @@ impl Config {
         fs::write(&temp, text).and_then(|()| fs::rename(&temp, &path)).map_err(|e| t::config_not_saved(e))
     }
 
-    /// Whether going from `old` needs the recorder started again.
+    /// The size of the picture when recording begins with these `screens`. The recorder takes the same
+    /// one of them: the main one if the one that was chosen is gone.
+    pub fn picture(&self, screens: &[Screen]) -> (u32, u32) {
+        let screen = screens.iter().find(|s| s.id == self.monitor).or_else(|| screens.iter().find(|s| s.main)).or(screens.first());
+        picture_size(self.height, screen.map(|s| s.size))
+    }
+
     /// Megabytes the recorder takes with a full buffer: usually, and in the busiest scenes. From
     /// clips of Minecraft and Lethal Company: how much they took, and how that changes with the
     /// quality, the size and the rest.
-    pub fn memory(&self) -> (u32, u32) {
+    pub fn memory(&self, screens: &[Screen]) -> (u32, u32) {
         /// What it takes with nothing in the buffer.
         const ITSELF: f64 = 210.0;
         let mbits = [10.0, 16.0, 25.0][usize::from(self.quality.min(2))];
@@ -116,13 +143,17 @@ impl Config {
             ..=1080 => 1.0,
             _ => 1.45,
         };
+        // Beside a picture of 16:9, by the same rule: twice the pixels take about 1.6 times as much.
+        let pixels = |(w, h): (u32, u32)| f64::from(w) * f64::from(h);
+        let shape = (pixels(self.picture(screens)) / pixels(picture_size(self.height, None))).powf(0.7);
         let rate = if self.fps <= 30 { 0.65 } else { 1.0 };
         let codec = if self.codec == "h264" { 1.1 } else { 1.0 };
-        let most = mbits * size * rate * codec * 1e6 / 8.0 * f64::from(self.buffer_secs) / 1048576.0;
+        let most = mbits * size * shape * rate * codec * 1e6 / 8.0 * f64::from(self.buffer_secs) / 1048576.0;
         let round = |mb: f64| ((ITSELF + mb) / 10.0).round() as u32 * 10;
         (round(most / 2.0), round(most))
     }
 
+    /// Whether going from `old` needs the recorder started again.
     pub fn needs_restart(&self, old: &Config) -> bool {
         let key = |c: &Config| (c.buffer_secs, c.quality, c.codec.clone(), c.height, c.fps, c.monitor.clone(), c.microphone.clone());
         key(self) != key(old)
@@ -212,11 +243,54 @@ mod tests {
     #[test]
     fn memory_follows_the_settings() {
         let mut c = Config::default();
-        assert_eq!(c.memory(), (500, 780));
+        assert_eq!(c.memory(&[]), (500, 780));
         c.quality = 2;
-        assert_eq!(c.memory(), (660, 1100));
+        assert_eq!(c.memory(&[]), (660, 1100));
+        // Of the screen that is recorded.
+        let screens = [screen("a", true, (1920, 1080)), screen("b", false, (3440, 1440))];
+        assert_eq!(c.memory(&screens), (660, 1100));
+        c.monitor = "b".into();
+        assert!(c.memory(&screens).0 > 660);
+        c.monitor.clear();
         c.fps = 30;
-        assert!(c.memory().0 < 660);
+        assert!(c.memory(&[]).0 < 660);
+    }
+
+    fn screen(id: &str, main: bool, size: (u32, u32)) -> Screen {
+        Screen { id: id.into(), main, size }
+    }
+
+    #[test]
+    fn the_picture_has_the_proportions_of_the_screen() {
+        let of = |screen| [720, 1080, 1440].map(|height| picture_size(height, Some(screen)));
+        // 16:9, of which 1366 by 768 only nearly is.
+        for screen in [(1920, 1080), (2560, 1440), (3840, 2160), (1366, 768), (1280, 720)] {
+            assert_eq!(of(screen), [(1280, 720), (1920, 1080), (2560, 1440)]);
+        }
+        // 16:10, 21:9 as it is sold, and 32:9, which is too wide at the end.
+        assert_eq!(of((1920, 1200)), [(1152, 720), (1728, 1080), (2304, 1440)]);
+        assert_eq!(of((3440, 1440)), [(1720, 720), (2580, 1080), (3440, 1440)]);
+        assert_eq!(of((2560, 1080)), [(1706, 720), (2560, 1080), (3412, 1440)]);
+        assert_eq!(of((5120, 1440)), [(2560, 720), (3840, 1080), (4096, 1152)]);
+        // Portrait.
+        assert_eq!(of((1080, 1920)), [(404, 720), (606, 1080), (810, 1440)]);
+        assert_eq!(of((1200, 1920)), [(450, 720), (674, 1080), (900, 1440)]);
+        // Not known, or not a screen anybody has.
+        assert_eq!([None, Some((0, 0)), Some((1920, 0))].map(|s| picture_size(1080, s)), [(1920, 1080); 3]);
+        for screen in [(1, 60000), (60000, 1), (u32::MAX, u32::MAX), (1921, 1081)] {
+            assert!(of(screen).iter().all(|(w, h)| w % 2 == 0 && h % 2 == 0 && (NARROWEST..=WIDEST).contains(w) && *h > 0));
+        }
+    }
+
+    #[test]
+    fn the_picture_is_of_the_screen_that_is_recorded() {
+        let mut c = Config::default();
+        let screens = [screen("wide", false, (3440, 1440)), screen("main", true, (1920, 1200))];
+        assert_eq!((c.picture(&screens), c.picture(&screens[..1]), c.picture(&[])), ((1728, 1080), (2580, 1080), (1920, 1080)));
+        c.monitor = "wide".into();
+        assert_eq!(c.picture(&screens), (2580, 1080));
+        c.monitor = "gone".into();
+        assert_eq!(c.picture(&screens), (1728, 1080));
     }
 
     #[test]

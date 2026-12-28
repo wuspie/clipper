@@ -66,6 +66,7 @@ impl Clipper {
         let sound = self.sound.map(|s| s.filter(|(_, at)| at.elapsed() < Duration::from_secs(10)).map(|s| s.0));
         doctor::checks(&Facts {
             config: &config,
+            screens: &self.screens,
             status: self.status.as_ref(),
             silent: self.status_at.elapsed(),
             fatal: self.fatal.as_deref(),
@@ -330,7 +331,7 @@ impl Clipper {
                     setting(ui, true, t::buffer_length(), t::buffer_length_about(), |ui| {
                         amount(ui, &mut p.draft.buffer_secs, 30..=1800, 30, t::buffer_length(), |v| nlu::clock_text(v.into()));
                     });
-                    let (usual, most) = p.draft.memory();
+                    let (usual, most) = p.draft.memory(&self.screens);
                     setting(ui, false, t::will_take(), &t::will_take_most(megabytes(most)), |ui| {
                         ui.spacer();
                         ui.text(format_args!("≈ {}", megabytes(usual))).font_semibold().tabular_nums(true);

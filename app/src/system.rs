@@ -3,7 +3,10 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{FILETIME, POINT, RECT, SYSTEMTIME};
-use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows_sys::Win32::Graphics::Gdi::{
+    DEVMODEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
+    MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
+};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -15,10 +18,10 @@ use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock,
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetForegroundWindow, IsWindow, PM_QS_POSTMESSAGE, PM_REMOVE, PeekMessageW, SW_SHOWNORMAL, SetForegroundWindow,
+    DispatchMessageW, EDD_GET_DEVICE_INTERFACE_NAME, GetForegroundWindow, IsWindow, PM_QS_POSTMESSAGE, PM_REMOVE, PeekMessageW, SW_SHOWNORMAL, SetForegroundWindow,
 };
 
-use crate::detect::{is_elevated, monitor_rect, rect_of, registry_string, wide};
+use crate::detect::{from_wide, is_elevated, monitor_rect, rect_of, registry_string, wide};
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -36,6 +39,41 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
         unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) }
     };
     if code == 0 { Ok(()) } else { Err(crate::text::autostart_not_set(code)) }
+}
+
+/// A screen of the desktop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screen {
+    /// As the recorder tells screens apart.
+    pub id: String,
+    pub main: bool,
+    /// In physical pixels, as it is turned.
+    pub size: (u32, u32),
+}
+
+/// The screens there are at the moment. Asked of their modes, as the bounds of a monitor are scaled
+/// for a program that has not said yet that it knows about scale.
+pub fn screens() -> Vec<Screen> {
+    unsafe {
+        let device = |of: *const u16, i: u32, flags: u32| {
+            let mut d: DISPLAY_DEVICEW = std::mem::zeroed();
+            d.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+            (EnumDisplayDevicesW(of, i, &mut d, flags) != 0).then_some(d)
+        };
+        let outputs = (0..).map_while(|i| device(null(), i, 0)).filter(|d| d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0);
+        outputs
+            .filter_map(|d| {
+                let name = d.DeviceName.as_ptr();
+                let mut mode: DEVMODEW = std::mem::zeroed();
+                mode.dmSize = size_of::<DEVMODEW>() as u16;
+                if EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut mode) == 0 {
+                    return None;
+                }
+                let id = device(name, 0, EDD_GET_DEVICE_INTERFACE_NAME).map_or(from_wide(&d.DeviceName), |m| from_wide(&m.DeviceID));
+                Some(Screen { id, main: d.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0, size: (mode.dmPelsWidth, mode.dmPelsHeight) })
+            })
+            .collect()
+    }
 }
 
 /// Free space on the disk of `path`, which need not exist yet.
@@ -206,5 +244,13 @@ mod tests {
             close_windows();
             assert_eq!(IsWindow(window), 0);
         }
+    }
+
+    #[test]
+    fn screens_have_a_size() {
+        let all = screens();
+        println!("{all:?}");
+        assert!(all.iter().all(|s| !s.id.is_empty() && s.size.0 > 0 && s.size.1 > 0));
+        assert!(all.iter().filter(|s| s.main).count() <= 1);
     }
 }

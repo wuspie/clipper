@@ -4,6 +4,7 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::detect::{Game, WindowInfo};
 use crate::recorder::Status;
+use crate::system::Screen;
 use crate::text as t;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +55,7 @@ pub struct Check {
 
 pub struct Facts<'a> {
     pub config: &'a Config,
+    pub screens: &'a [Screen],
     pub status: Option<&'a Status>,
     /// Since the last word from the recorder.
     pub silent: Duration,
@@ -138,7 +140,7 @@ pub fn checks(f: &Facts<'_>) -> Vec<Check> {
         add(t::buffer(), Level::Good, text, None);
 
         let ram = s.ram >> 20;
-        let much = ram > u64::from(f.config.memory().1) + 400;
+        let much = ram > u64::from(f.config.memory(f.screens).1) + 400;
         add(t::memory(), if much { Level::Warning } else { Level::Good }, t::recorder_takes(ram), much.then_some(Fix::SmallerBuffer));
     }
 
@@ -177,7 +179,7 @@ mod tests {
 
     fn facts<'a>(config: &'a Config, status: Option<&'a Status>) -> Facts<'a> {
         Facts {
-            config, status, silent: Duration::ZERO, fatal: None, restarts: 0, game: None, front: None, elevated: false, hotkey_error: None, quick_error: None,
+            config, screens: &[], status, silent: Duration::ZERO, fatal: None, restarts: 0, game: None, front: None, elevated: false, hotkey_error: None, quick_error: None,
             free_bytes: Some(100 << 30), autostart: true, sound: [Some(-20.0); 4],
         }
     }

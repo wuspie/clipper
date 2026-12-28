@@ -175,8 +175,9 @@ fn spawn(c: &Config) -> Result<Child, String> {
     let bin = base().join("engine").join("bin").join("64bit");
     let logs = base().join("logs");
     let _ = std::fs::create_dir_all(&logs);
+    let (width, height) = c.picture(&crate::system::screens());
     let settings = json!({
-        "width": c.height * 16 / 9 / 2 * 2, "height": c.height, "fps": c.fps, "max_secs": c.buffer_secs,
+        "width": width, "height": height, "fps": c.fps, "max_secs": c.buffer_secs,
         "codec": c.codec, "quality": c.quality, "monitor": c.monitor, "microphone": c.microphone,
     });
     Command::new(bin.join("clipper-rec.exe"))

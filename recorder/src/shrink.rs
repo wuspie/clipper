@@ -427,6 +427,10 @@ mod tests {
         assert_eq!(of(180.0), Some(((854, 480), 30)));
         assert_eq!(of(400.0), Some(((640, 360), 30)));
         assert_eq!(of(600.0), None);
+        // Of other proportions, which stay as they are.
+        assert_eq!(plan(10.0, 20e6, (2580, 1080), 60).map(|p| p.size), Some((2580, 1080)));
+        assert_eq!(plan(400.0, 20e6, (4096, 1152), 60).map(|p| p.size), Some((1280, 360)));
+        assert_eq!(plan(600.0, 40e6, (606, 1080), 60).map(|p| p.size), Some((404, 720)));
         // It is never made larger, and all of it with the sound fits.
         assert_eq!(plan(10.0, 20e6, (1280, 720), 30).map(|p| (p.size, p.fps)), Some(((1280, 720), 30)));
         for secs in [5.0, 60.0, 300.0] {

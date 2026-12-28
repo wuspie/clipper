@@ -312,6 +312,14 @@ fn half_of_memory() -> usize {
     if unsafe { GetPhysicallyInstalledSystemMemory(&mut kilobytes) } == 0 { 4 << 30 } else { kilobytes as usize * 512 }
 }
 
+/// How much is left empty at the left and at the top, in pixels of a picture of `w` by `h`, when all
+/// of it is shown in a place of other proportions.
+fn margins((w, h): (u32, u32), place: (u32, u32)) -> (f32, f32) {
+    let (w, h, pw, ph) = (w as f32, h as f32, place.0 as f32, place.1 as f32);
+    let scale = (w / pw).max(h / ph);
+    ((pw * scale - w) / 2.0, (ph * scale - h) / 2.0)
+}
+
 /// Draws a source small and reads it back, to tell a black picture from a live one.
 struct Probe {
     target: *mut gs_texrender,
@@ -329,7 +337,8 @@ impl Probe {
         }
     }
 
-    /// The picture as `read` makes it out of its rows of BGRA.
+    /// The picture as `read` makes it out of its rows of BGRA, with black bars if it has other
+    /// proportions.
     fn read<T>(&self, source: *mut obs_source, read: impl FnOnce(&[&[u8]]) -> T) -> Option<T> {
         let mut out = None;
         let (width, height) = self.size;
@@ -342,7 +351,8 @@ impl Probe {
             gs_texrender_reset(self.target);
             if gs_texrender_begin(self.target, width, height) {
                 gs_clear(GS_CLEAR_COLOR, &vec4([0.0; 4]), 0.0, 0);
-                gs_ortho(0.0, w as f32, 0.0, h as f32, -100.0, 100.0);
+                let (x, y) = margins((w, h), self.size);
+                gs_ortho(-x, w as f32 + x, -y, h as f32 + y, -100.0, 100.0);
                 obs_source_video_render(source);
                 gs_texrender_end(self.target);
                 gs_stage_texture(self.stage, gs_texrender_get_texture(self.target));
@@ -983,5 +993,15 @@ mod tests {
         assert_eq!(screen_method(19045), SCREEN_DXGI);
         assert_eq!(screen_method(22000), SCREEN_AUTO);
         assert!(windows_build() >= 10240);
+    }
+
+    #[test]
+    fn small_pictures_are_not_stretched() {
+        for size in [(1280, 720), (1920, 1080), (2560, 1440)] {
+            assert_eq!((margins(size, (1024, 576)), margins(size, (64, 36))), ((0.0, 0.0), (0.0, 0.0)));
+        }
+        // Three times as wide as tall, and as tall as wide: in 16 by 9.
+        assert_eq!(margins((3200, 900), (1600, 900)), (0.0, 450.0));
+        assert_eq!(margins((900, 900), (1600, 900)), (350.0, 0.0));
     }
 }

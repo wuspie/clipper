@@ -60,6 +60,10 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   silently skips an event it cannot read, so a change of either side changes both.
 - **Recorder settings.** They go as JSON in the first argument: `spawn` in `app/src/recorder.rs` writes them, `Config` in
   `recorder/src/main.rs` reads them. A setting added there is also added to `Config::needs_restart`.
+- **The size of the picture.** The app chooses it at each start of the recorder: `picture_size` in `app/src/config.rs` keeps
+  the height of the settings and takes the proportions of the recorded screen, at most 4096 wide, or 16:9 if there is
+  none. Which screen that is, `Config::picture` in the app and `start` in the recorder must decide alike. A screen that
+  changes while recording does not restart the recorder, as that clears the buffer: the picture gets bars until the next start.
 - **Heartbeat.** The recorder reports a status every second, and the app restarts it after 30 seconds of silence, so
   nothing may block the recorder's main loop for long. It exits when its stdin closes.
 - **The log of the recorder.** Runs go on in the same `recorder.log`, so a crash is found before the start that followed
@@ -84,7 +88,8 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   with `real_cut`. A cut leaves out `udta`, as chapters there are of the whole clip.
 - **Pictures of a clip.** `clipper-rec.exe --frames <clip>` is a process of its own beside the one that records. It
   answers each line of JSON (`at`, `w`, `h`) with the size and the brightness in binary: `recorder/src/frames.rs` writes
-  what `Source` in `app/src/frames.rs` reads. An open file cannot be renamed or removed, so whatever
+  what `Source` in `app/src/frames.rs` reads. Small pictures are always 16:9, in the buffer too: those of
+  other proportions come with black bars, never stretched. An open file cannot be renamed or removed, so whatever
   does that first closes the `Making` of the clip.
 - **Faces.** Each clip has one picture in `thumbs`, `film::FACE` large, for both the list and the unfolded clip. It is made
   out of the file by `Making` once the clip is saved or trimmed. Older versions kept only a small one: the first time

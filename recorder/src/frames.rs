@@ -240,9 +240,31 @@ impl Clip {
                 return None;
             }
             let pixels = std::slice::from_raw_parts(frame.data[0], line * (h - 1) + w);
-            Some(shrink(pixels, line, (w, h), (ask.w, ask.h), limited))
+            let (small, at) = fit((w, h), (ask.w, ask.h));
+            Some(framed(&shrink(pixels, line, (w, h), small, limited), small, at, (ask.w, ask.h)))
         }
     }
+}
+
+/// How large a picture is and where it begins when all of it is shown in the middle of a place of
+/// other proportions.
+fn fit((w, h): (usize, usize), (to_w, to_h): (usize, usize)) -> ((usize, usize), (usize, usize)) {
+    // Rounded to the nearest pixel, and there is always one.
+    let side = |side: usize, to: usize, from: usize| ((side * to + from / 2) / from).max(1);
+    let small = if w * to_h > h * to_w { (to_w, side(h, to_w, w).min(to_h)) } else { (side(w, to_h, h).min(to_w), to_h) };
+    (small, (to_w.saturating_sub(small.0) / 2, to_h.saturating_sub(small.1) / 2))
+}
+
+/// A picture of `w` by `h` at a place in a larger black one.
+fn framed(grey: &[u8], (w, h): (usize, usize), (x, y): (usize, usize), (to_w, to_h): (usize, usize)) -> Vec<u8> {
+    let mut out = vec![0; to_w * to_h];
+    if out.is_empty() {
+        return out;
+    }
+    for (from, to) in grey.chunks_exact(w).zip(out.chunks_exact_mut(to_w).skip(y).take(h)) {
+        to[x..x + w].copy_from_slice(from);
+    }
+    out
 }
 
 /// The brightness of a picture at another size, each pixel the mean of those it is made of.
@@ -291,5 +313,16 @@ mod tests {
         assert_eq!(shrink(&pixels, 5, (4, 2), (2, 1), true), [0, 255]);
         assert_eq!(shrink(&pixels, 5, (4, 2), (1, 1), false), [125]);
         assert_eq!(shrink(&[7, 8], 2, (2, 1), (4, 2), false), [7, 7, 8, 8, 7, 7, 8, 8]);
+    }
+
+    #[test]
+    fn pictures_of_other_proportions_get_bars() {
+        for size in [(1280, 720), (1920, 1080), (2560, 1440)] {
+            assert_eq!([(512, 288), (256, 144), (576, 324)].map(|to| fit(size, to)), [((512, 288), (0, 0)), ((256, 144), (0, 0)), ((576, 324), (0, 0))]);
+        }
+        assert_eq!(fit((3440, 1440), (512, 288)), ((512, 214), (0, 37)));
+        assert_eq!(fit((606, 1080), (512, 288)), ((162, 288), (175, 0)));
+        assert_eq!(fit((4096, 2), (512, 288)).0, (512, 1));
+        assert_eq!(framed(&[5, 6], (2, 1), (1, 1), (4, 3)), [0, 0, 0, 0, 0, 5, 6, 0, 0, 0, 0, 0]);
     }
 }
