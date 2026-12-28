@@ -137,6 +137,9 @@ fn gain<'a>(greys: impl Iterator<Item = &'a [u8]>) -> f32 {
 
 /// How much of the pixel at `x`, `y` is inside a box of `w` by `h` with corners of `r`.
 fn inside(x: usize, y: usize, w: usize, h: usize, r: f32) -> f32 {
+    if r <= 0.0 {
+        return 1.0;
+    }
     let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
     let (dx, dy) = ((r - px).max(px - w as f32 + r).max(0.0), (r - py).max(py - h as f32 + r).max(0.0));
     (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0)
@@ -153,15 +156,13 @@ fn bitmap(w: usize, h: usize, radius: f32, color: impl Fn(usize, usize) -> [u8; 
     Bitmap::from_rgba(w as u32, h as u32, pixels)
 }
 
-/// Of the corners of the strip.
-pub const RADIUS: f32 = 9.0;
-
 /// How many pictures there are in a strip for a place `w` by `h`.
 pub fn cells(w: f32, h: f32) -> usize {
     ((w * 2.0) as usize * H / ((h * 2.0) as usize * W)).max(1)
 }
 
-/// The buffer as a strip of pictures, its start on the left, for a place `w` by `h`.
+/// The buffer as a strip of pictures with dark lines between them, its start on the left, for a
+/// place `w` by `h`.
 pub fn strip(frames: &[Frame], secs: f64, w: f32, h: f32, color: bool) -> Option<Bitmap> {
     if frames.is_empty() || secs <= 0.0 {
         return None;
@@ -177,9 +178,13 @@ pub fn strip(frames: &[Frame], secs: f64, w: f32, h: f32, color: bool) -> Option
         .collect();
     let gain = gain(shown.iter().map(|f| f.bright()));
     let shown: Vec<Yuv<'_>> = shown.iter().filter_map(|f| Yuv::new(&f.small, (W, H))).collect();
-    bitmap(w, h, RADIUS * 2.0, |x, y| {
+    bitmap(w, h, 0.0, |x, y| {
         let at = x as f32 * cells as f32 / w as f32;
         let cell = (at as usize).min(cells - 1);
+        let line = (at - at.round()).abs() * w as f32 / cells as f32;
+        if line < 1.5 && (1..cells).contains(&(at.round() as usize)) {
+            return [11; 3];
+        }
         shown[cell].at((at - cell as f32) * (W - 1) as f32, y as f32 * (H - 1) as f32 / h as f32, gain, color)
     })
 }
@@ -303,6 +308,8 @@ pub mod tests {
         let frames = [scene(60.0), f];
         assert_eq!(strip(&frames, 60.0, 640.0, 28.0, true).unwrap().size(), (1280, 56));
         assert!(strip(&[], 60.0, 640.0, 28.0, true).is_none());
+        // With square corners it is solid everywhere.
+        assert_eq!((inside(0, 0, 8, 8, 0.0), inside(4, 4, 8, 8, 0.0), inside(0, 0, 8, 8, 4.0)), (1.0, 1.0, 0.0));
     }
 
     #[test]

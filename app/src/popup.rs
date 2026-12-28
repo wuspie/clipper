@@ -2,7 +2,7 @@
 //! the buffer it takes. Once saved, it shrinks into a note of how that went.
 use std::time::{Duration, Instant};
 
-use cpui::{Bitmap, CursorIcon, IconName, Key, Options, Path, Rect, Response, Sizing, StrokeStyle, Style, Ui, Window};
+use cpui::{Bitmap, CursorIcon, IconName, Key, Options, Rect, Response, Sizing, Style, Ui, Window};
 
 use crate::doctor::Level;
 use crate::film::{self, Frame};
@@ -15,21 +15,21 @@ use crate::text as t;
 
 /// Room around the card for its shadow, inside the window.
 pub const MARGIN: f32 = 20.0;
-pub const SIZE: (f32, f32) = (720.0, 178.0);
+pub const SIZE: (f32, f32) = (720.0, 190.0);
 const CARD: (f32, f32) = (SIZE.0 - 2.0 * MARGIN, SIZE.1 - 2.0 * MARGIN);
 /// A note of one line, and how tall one of two is.
 const NOTE: (f32, f32) = (300.0, 44.0);
 const NOTE_TWO: f32 = 62.0;
 /// The window of a note has room for the largest one, as a window that is open keeps its size.
 pub const TOAST: (f32, f32) = (SIZE.0, NOTE_TWO + 2.0 * MARGIN);
-/// The strip of pictures of the buffer.
+/// The strip of pictures of the buffer, and the edges of the film above and below it.
 const STRIP: (f32, f32) = (640.0, 28.0);
-const OUT: f32 = 4.0;
+const BAND: f32 = 8.0;
 /// The picture shown while it is held, and the room for that under the card.
 const LARGE: (f32, f32) = (256.0, 144.0);
 const UNDER: f32 = 156.0;
 /// How much lower the card is with a plain bar.
-const PLAIN: f32 = 24.0;
+const PLAIN: f32 = 36.0;
 /// Seconds an arrow key adds or takes.
 const STEP: f64 = 15.0;
 const SHORTEST: f64 = 3.0;
@@ -282,7 +282,7 @@ impl Popup {
                 let form = 1.0 - shrink / 0.4;
                 if form > 0.0 {
                     let light = Style::column().opacity(form);
-                    ui.column().style(light).size(CARD.0, tall).pl(20).pr(14).pt(10).pb(if self.film { 14.0 - OUT } else { 14.0 }).gap(4).children(|ui| outcome = self.form(ui, first));
+                    ui.column().style(light).size(CARD.0, tall).pl(20).pr(14).pt(10).pb(14).gap(4).children(|ui| outcome = self.form(ui, first));
                 }
                 if let Some(l) = &self.leaving {
                     let light = Style::row().opacity(((shrink - 0.4) / 0.6).max(0.0));
@@ -418,34 +418,25 @@ impl Popup {
         let handle = (cut - HANDLE).max(0.0);
         self.handle = handle + HANDLE / 2.0;
         let film = ui.animate("film", if self.strip.is_some() { 1.0 } else { 0.0 });
-        // The grip stands out of the strip, above and below.
-        let area = ui.stack().size(STRIP.0, STRIP.1 + 2.0 * OUT).children(|ui| {
-            if film < 1.0 {
-                ui.column().style(Style::column().opacity(1.0 - film)).fill().justify_center().children(|ui| look::timeline(ui, 6.0, have, parts, kept));
-            }
-            if let Some(strip) = &self.strip {
-                ui.column().style(Style::column().opacity(film)).fill().py(OUT).children(|ui| {
-                    ui.image(strip).size(STRIP.0, STRIP.1);
+        let area = ui.stack().size(STRIP.0, STRIP.1 + 2.0 * BAND).children(|ui| {
+            ui.column().fill().py(BAND).children(|ui| {
+                // Empty until the pictures come.
+                ui.stack().size(STRIP.0, STRIP.1).bg(RAISED).children(|ui| {
+                    if let Some(strip) = &self.strip {
+                        ui.column().style(Style::column().opacity(film)).fill().children(|ui| {
+                            ui.image(strip).size(STRIP.0, STRIP.1);
+                        });
+                    }
                 });
-            }
+            });
             ui.canvas(Sizing::FILL, Sizing::FILL).track_pointer().aria_label(t::clip_start()).paint(|p| {
-                let (w, h) = (p.size().0, STRIP.1);
+                let (w, h) = p.size();
                 // It has no size yet on the first frame.
-                if have <= 0.0 || w < STRIP.0 {
+                if w < STRIP.0 {
                     return;
                 }
                 let lit = p.response().hovered() || p.response().pressed();
-                if film > 0.0 {
-                    p.rounded(Rect::new(0.0, OUT, cut, h), [film::RADIUS, 0.0, 0.0, film::RADIUS], BLACK.alpha(0.68 * film));
-                    // Where one thing gave way to another.
-                    for s in parts.iter().skip(1) {
-                        p.rect(Rect::new((1.0 - s.from / have) as f32 * w - 1.0, OUT, 2.0, h), BLACK.alpha(film));
-                    }
-                    let mut frame = Path::new();
-                    frame.rounded_rect(Rect::new(handle + 1.0, OUT + 1.0, w - handle - 2.0, h - 2.0), film::RADIUS - 1.0);
-                    p.stroke_path(&frame, StrokeStyle::new(2.0), WHITE.alpha(film));
-                }
-                look::grip(p, (handle + HANDLE / 2.0, OUT + h / 2.0), h + OUT * 2.0 - 4.0, lit, true);
+                look::film(p, Rect::new(0.0, 0.0, w, h), BAND, (handle + HANDLE, w), [Some(true), None], lit, BLACK);
             })
         });
         if area.hovered() || area.pressed() {

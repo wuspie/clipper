@@ -85,34 +85,63 @@ pub fn timeline(ui: &mut Ui<'_>, height: f32, secs: f64, parts: &[Segment], kept
     });
 }
 
-/// How wide a grip is.
-pub const HANDLE: f32 = 18.0;
+/// How wide a grip is, and the empty place between it and what is cut off.
+pub const HANDLE: f32 = 14.0;
+const GAP: f32 = 4.0;
+/// Of the corners of a film.
+const CORNERS: f32 = 5.0;
+/// From one hole of a film to the next, about.
+const HOLES: f32 = 8.0;
 
-/// What a part of a strip of pictures is dragged by: a capsule with six dots around `at`, apart
-/// from the pictures by a dark rim. Of two, only the one that the keys move is `active`.
-pub fn grip(p: &mut Painter<'_>, at: (f32, f32), height: f32, lit: bool, active: bool) {
-    let (x, y) = at;
-    let mut capsule = |grow: f32, color| {
-        let (w, h) = (HANDLE + grow * 2.0, height + grow * 2.0);
-        let mut path = Path::new();
-        path.rounded_rect(Rect::new(x - w / 2.0, y - h / 2.0, w, h), w / 2.0);
-        p.fill_path(&path, FillRule::NonZero, color);
+/// Makes a strip of pictures a film, `at` being all of it, with edges `band` high above and below
+/// the pictures. What is `kept`, from one cut to the other, is lit, and the rest is dim. A grip is
+/// the end of the lit piece itself, outside of the cut: for the start and the end, whether there is
+/// one and whether the keys move it. `under` is the colour that the film lies on.
+pub fn film(p: &mut Painter<'_>, at: Rect, band: f32, (left, right): (f32, f32), grips: [Option<bool>; 2], lit: bool, under: Color) {
+    let (end, bottom, r) = (at.x + at.w, at.y + at.h, CORNERS);
+    let mut bands = |x: f32, to: f32, [l, r]: [f32; 2], color| {
+        p.rounded(Rect::new(x, at.y, to - x, band), [l, r, 0.0, 0.0], color);
+        p.rounded(Rect::new(x, bottom - band, to - x, band), [0.0, 0.0, r, l], color);
     };
-    capsule(2.0, BLACK);
-    capsule(0.0, if active { WHITE } else { STRONG });
-    let r = if lit { 1.5 } else { 1.25 };
-    let dots = match (active, lit) {
-        (true, true) => BLACK,
-        (true, false) => STRONG,
-        (false, _) => SOFT,
-    };
-    for side in [-2.5, 2.5] {
-        for down in [-5.0, 0.0, 5.0] {
-            // A path, as boxes this small are fitted to whole pixels and come out uneven.
-            let mut dot = Path::new();
-            dot.arc((x + side, y + down), r, 0.0, std::f32::consts::TAU).close();
-            p.fill_path(&dot, FillRule::NonZero, dots);
+    bands(at.x, end, [r, r], PICKED);
+    bands(left, right, [0.0, if grips[1].is_none() { r } else { 0.0 }], WHITE);
+    for (x, to) in [(at.x, left), (right, end)] {
+        if to > x {
+            p.rect(Rect::new(x, at.y + band, to - x, at.h - 2.0 * band), BLACK.alpha(0.68));
         }
+    }
+    // As many as fit whole. One path, as boxes this small are fitted to whole pixels and come out
+    // uneven.
+    let count = (at.w / HOLES).round().max(1.0);
+    let mut holes = Path::new();
+    for i in 0..count as usize {
+        let x = at.x + (i as f32 + 0.5) * at.w / count;
+        for y in [at.y + band / 2.0, bottom - band / 2.0] {
+            holes.rounded_rect(Rect::new(x - 2.0, y - band * 0.27, 4.0, band * 0.54), 1.0);
+        }
+    }
+    p.fill_path(&holes, FillRule::NonZero, under);
+    if grips[1].is_none() {
+        p.rect(Rect::new(right - 1.5, at.y + band, 1.5, at.h - 2.0 * band), WHITE);
+    }
+    for (first, active) in [(true, grips[0]), (false, grips[1])] {
+        let Some(active) = active else { continue };
+        let (x, corners) = if first { (left - HANDLE, [r, 0.0, 0.0, r]) } else { (right, [0.0, r, r, 0.0]) };
+        // The corners of the grip are round on nothing, not on the film that goes on.
+        let (from, to) = if first { (x - GAP, x + r) } else { (x + HANDLE - r, x + HANDLE + GAP) };
+        let (from, to) = (from.max(at.x), to.min(end));
+        if to > from {
+            p.rect(Rect::new(from, at.y, to - from, at.h), under);
+        }
+        p.rounded(Rect::new(x, at.y, HANDLE, at.h), corners, WHITE);
+        let mark = match (active, lit) {
+            (true, true) => BLACK,
+            (true, false) => STRONG,
+            (false, _) => SOFT,
+        };
+        let mut line = Path::new();
+        line.rounded_rect(Rect::new(x + HANDLE / 2.0 - 1.0, at.y + at.h / 2.0 - 7.0, 2.0, 14.0), 1.0);
+        p.fill_path(&line, FillRule::NonZero, mark);
     }
 }
 

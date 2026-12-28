@@ -5,22 +5,22 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cpui::{Bitmap, CursorIcon, IconName, Key, Path as Line, Rect, Sizing, StrokeStyle, Ui};
+use cpui::{Bitmap, CursorIcon, IconName, Key, Rect, Sizing, Ui};
 
 use crate::config::{self, Clip};
 use crate::film::{self, Frame};
 use crate::frames::{Making, Reader};
 use crate::glow::Selection;
-use crate::look::{self, BLACK, HANDLE, RAISED, SOFT, WHITE};
+use crate::look::{self, BLACK, HANDLE, RAISED, SOFT, SURFACE, WHITE};
 use crate::mp4::Movie;
 use crate::panel::field;
 use crate::text as t;
 use crate::{Clipper, Message, clips, nlu, system};
 
 const DIALOG: &str = "trim";
-/// The strip of pictures. The grips are beside it.
+/// The strip of pictures, and the edges of the film above and below it. The grips are beside it.
 const HEIGHT: f32 = 40.0;
-const OUT: f32 = 4.0;
+const BAND: f32 = 8.0;
 /// The picture at the grip moved last, from one edge of the dialog to the other, and how many times
 /// finer it is decoded.
 const LARGE: (f32, f32) = (512.0, 288.0);
@@ -255,10 +255,10 @@ impl Trim {
         let secs = self.movie.as_ref().map_or(0.0, |m| m.secs);
         let place = |t: f64, w: f32| if secs > 0.0 { HANDLE + (t / secs) as f32 * (w - 2.0 * HANDLE) } else { HANDLE };
         let (from, to, end, ready) = (self.from, self.to, self.end, secs > 0.0);
-        let area = ui.stack().w_fill().h(HEIGHT + 2.0 * OUT).children(|ui| {
-            ui.row().fill().px(HANDLE).py(OUT).children(|ui| match &self.strip {
+        let area = ui.stack().w_fill().h(HEIGHT + 2.0 * BAND).children(|ui| {
+            ui.row().fill().px(HANDLE).py(BAND).children(|ui| match &self.strip {
                 Some((w, strip)) => drop(ui.image(strip).size(*w, HEIGHT)),
-                None => ui.row().fill().bg(RAISED).rounded(film::RADIUS).children(|_| {}),
+                None => ui.row().fill().bg(RAISED).children(|_| {}),
             });
             ui.canvas(Sizing::FILL, Sizing::FILL).track_pointer().aria_label(t::clip_part()).paint(|p| {
                 let w = p.size().0;
@@ -267,16 +267,8 @@ impl Trim {
                     return;
                 }
                 let lit = p.response().hovered() || p.response().pressed();
-                let (left, right) = (place(from, w), place(to, w));
-                let r = film::RADIUS;
-                p.rounded(Rect::new(HANDLE, OUT, left - HANDLE, HEIGHT), [r, 0.0, 0.0, r], BLACK.alpha(0.68));
-                p.rounded(Rect::new(right, OUT, w - HANDLE - right, HEIGHT), [0.0, r, r, 0.0], BLACK.alpha(0.68));
-                let mut frame = Line::new();
-                frame.rounded_rect(Rect::new(left - HANDLE / 2.0, OUT + 1.0, right - left + HANDLE, HEIGHT - 2.0), r - 1.0);
-                p.stroke_path(&frame, StrokeStyle::new(2.0), WHITE);
-                for x in [left - HANDLE / 2.0, right + HANDLE / 2.0] {
-                    look::grip(p, (x, OUT + HEIGHT / 2.0), HEIGHT + 2.0 * OUT - 4.0, lit, (x > right) == end);
-                }
+                let all = Rect::new(HANDLE, 0.0, w - 2.0 * HANDLE, HEIGHT + 2.0 * BAND);
+                look::film(p, all, BAND, (place(from, w), place(to, w)), [Some(!end), Some(end)], lit, SURFACE);
             })
         });
         let (x0, w) = (area.rect().x, area.rect().w);
