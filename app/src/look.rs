@@ -145,6 +145,32 @@ pub fn film(p: &mut Painter<'_>, at: Rect, band: f32, (left, right): (f32, f32),
     }
 }
 
+/// A piece of blank film as long as `part` of its place, for one of several amounts.
+pub fn footage(ui: &mut Ui<'_>, part: f32) {
+    ui.canvas(Sizing::FILL, 14).pointer_events_none().paint(|p| {
+        const FRAME: f32 = 16.0;
+        let (w, h) = p.size();
+        let w = (w * part).max(FRAME);
+        // What is cut out of it is open: the row under it may be lit.
+        let mut film = Path::new();
+        film.rounded_rect(Rect::new(0.0, 0.0, w, h), 2.5);
+        let mut x = 1.0;
+        while x < w - 1.0 {
+            let end = (x + FRAME - 1.5).min(w - 1.0);
+            film.rounded_rect(Rect::new(x, 4.0, end - x, h - 8.0), 0.5);
+            for i in 0..4 {
+                let hole = x + 0.6 + i as f32 * FRAME / 4.0;
+                if hole + 2.0 < w - 1.0 {
+                    film.rounded_rect(Rect::new(hole, 1.1, 2.0, 1.8), 0.5);
+                    film.rounded_rect(Rect::new(hole, h - 2.9, 2.0, 1.8), 0.5);
+                }
+            }
+            x += FRAME;
+        }
+        p.fill_path(&film, FillRule::EvenOdd, WHITE);
+    });
+}
+
 /// How something is doing: a quiet check, a ring, a ring with a mark, or a solid disc.
 pub fn mark(ui: &mut Ui<'_>, level: Level) {
     ui.canvas(18, 18).paint(|p| {

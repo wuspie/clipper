@@ -154,6 +154,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `app/src/lang.rs`: the current language.
 - `app/src/text.rs`: every text of the app in every language.
 - `app/src/glow.rs`: caret, selection and highlights of text inputs.
+- `app/src/reel.rs`: the film of the latest clips that runs on the statistics page.
 - `app/src/roll.rs`: the time with rolling digits.
 - `app/src/icon.rs`: drawing the icon, for the app and for `build.rs`.
 - `app/src/look.rs`: theme, font and shared widgets. The look is black and white: meaning is told by brightness

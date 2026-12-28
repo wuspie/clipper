@@ -340,6 +340,10 @@ texts! {
     nothing_to_count: "Nothing to count yet", "Считать пока нечего", "Aún no hay nada que contar", "Ainda não há nada para contar", "Noch nichts zu zählen";
     stats_later: "Statistics come with the first clip", "Статистика появится с первым клипом", "Las estadísticas llegarán con el primer clip", "As estatísticas virão com o primeiro clipe", "Die Statistik beginnt mit dem ersten Clip";
     recorded: "recorded", "записано", "grabado", "gravado", "aufgenommen";
+    footage(m): "≈{m:.0} m", "≈{m:.0} м", "≈{m:.0} m", "≈{m:.0} m", "≈{m:.0} m";
+    footage_long(km): "≈{km:.1} km", "≈{km:.1} км", "≈{km:.1} km", "≈{km:.1} km", "≈{km:.1} km";
+    of_film: "of film", "плёнки", "de película", "de filme", "Film";
+    footage_about: "As much as cinema would need: 35 mm, 24 frames a second", "Столько ушло бы в кино: 35 мм, 24 кадра в секунду", "Lo que haría falta en el cine: 35 mm, 24 fotogramas por segundo", "O que o cinema gastaria: 35 mm, 24 quadros por segundo", "So viel bräuchte das Kino: 35 mm, 24 Bilder pro Sekunde";
     on_disk: "on the disk", "на диске", "en el disco", "no disco", "auf der Festplatte";
     games: "Games", "Игры", "Juegos", "Jogos", "Spiele";
     untagged(clips): "Without tags: {clips}", "Без тегов: {clips}", "Sin etiquetas: {clips}", "Sem tags: {clips}", "Ohne Tags: {clips}";

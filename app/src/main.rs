@@ -19,6 +19,7 @@ mod nlu;
 mod panel;
 mod popup;
 mod recorder;
+mod reel;
 mod roll;
 mod shrink;
 mod system;

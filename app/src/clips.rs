@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cpui::{Align, Bitmap, IconName, Key, Motion, Rect, Response, Sizing, Style, Ui};
+use cpui::{Align, Bitmap, IconName, Key, Motion, Rect, Response, Style, Ui};
 
 use crate::{Clipper, Message};
 use crate::config::{self, Clip, Config};
@@ -14,6 +14,7 @@ use crate::frames::Making;
 use crate::glow::Selection;
 use crate::look::{self, DIM, LINE, RAISED, SOFT, SURFACE, WHITE};
 use crate::panel::{Page, field};
+use crate::reel::{self, Reel};
 use crate::text as t;
 use crate::trim::Trim;
 use crate::bin::{self, Binned};
@@ -75,6 +76,7 @@ pub struct Library {
     /// and those that this was begun for, as it may fail.
     old: Vec<PathBuf>,
     tried: HashSet<PathBuf>,
+    reel: Reel,
     /// The clip being trimmed.
     pub trim: Option<Trim>,
 }
@@ -315,6 +317,12 @@ fn long_text(secs: f64) -> String {
     if minutes < 60 { nlu::clock_text(secs) } else { t::hours(minutes / 60, minutes % 60) }
 }
 
+/// How much film that would be in the cinema: 35 mm, whose frames are 19.05 mm apart, 24 a second.
+fn film_text(secs: f64) -> String {
+    let m = secs * 24.0 * 0.01905;
+    if m < 999.5 { t::footage(m.max(1.0)) } else { t::footage_long(m / 1000.0) }
+}
+
 fn size_text(bytes: u64) -> String {
     let mb = bytes as f64 / 1048576.0;
     if mb < 1000.0 { t::mb(mb) } else { t::gb(mb / 1024.0) }
@@ -418,11 +426,7 @@ fn sum_row(ui: &mut Ui<'_>, s: &Sum, most: usize, tag: bool) -> Option<Act> {
             ui.row().w(170).children(|ui| {
                 ui.text(&name).font_medium().truncate();
             });
-            ui.canvas(Sizing::FILL, 6).pointer_events_none().paint(|p| {
-                let (w, h) = p.size();
-                p.rounded(Rect::new(0.0, 0.0, w, h), h / 2.0, RAISED);
-                p.rounded(Rect::new(0.0, 0.0, (w * s.clips as f32 / most.max(1) as f32).max(h), h), h / 2.0, WHITE);
-            });
+            look::footage(ui, s.clips as f32 / most.max(1) as f32);
             for (width, text, color) in [(74, clips_text(s.clips), WHITE), (92, long_text(s.secs), SOFT), (64, size_text(s.bytes), DIM)] {
                 ui.row().w(width).children(|ui| {
                     ui.spacer();
@@ -1110,6 +1114,7 @@ impl Clipper {
         let missing = self.library.missing.lock().unwrap().clone();
         let clips: Vec<&Clip> = self.clips.iter().filter(|c| !missing.contains(&c.path)).collect();
         let deleted = self.clips.len() - clips.len();
+        let (color, grid) = (self.config().color, self.config().grid);
         let mut act = None;
         if clips.is_empty() {
             ui.empty(t::nothing_to_count()).description(t::stats_later()).icon(IconName::Film);
@@ -1120,13 +1125,27 @@ impl Clipper {
             let tags = sums(&clips, |c| c.tags.iter().map(String::as_str).filter(|t| *t != INBOX).collect());
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().gap(18).pr(4).children(|ui| {
-                    ui.row().w_fill().gap(10).children(|ui| {
-                        for (value, name) in [(all.clips.to_string(), t::clip_word(all.clips)), (long_text(all.secs), t::recorded()), (size_text(all.bytes), t::on_disk())] {
-                            ui.column().w_fill().px(14).py(8).gap(1).bg(SURFACE).border(1, LINE).rounded(14).children(|ui| {
-                                ui.text(value).text_size(24).font_semibold().tabular_nums(true);
-                                ui.text(name).text_sm().muted();
-                            });
-                        }
+                    ui.column().w_fill().h(reel::HEIGHT + 88.0).pt(14).bg(SURFACE).border(1, LINE).rounded(14).overflow_hidden().children(|ui| {
+                        let l = &mut self.library;
+                        let latest = clips.iter().rev().filter_map(|c| l.faces.entry(c.path.clone()).or_insert_with(|| load(&c.path, color, grid)).clone());
+                        let pictures: Vec<Bitmap> = latest.take(reel::CLIPS).collect();
+                        l.reel.show(ui, &pictures);
+                        ui.row().fill().px(20).gap(10).items_center().justify_between().children(|ui| {
+                            for (value, name, about) in [
+                                (all.clips.to_string(), t::clip_word(all.clips), None),
+                                (long_text(all.secs), t::recorded(), None),
+                                (film_text(all.secs), t::of_film(), Some(t::footage_about())),
+                                (size_text(all.bytes), t::on_disk(), None),
+                            ] {
+                                let (_, sum) = ui.column().gap(1).children_with_response(|ui| {
+                                    ui.text(value).text_size(24).font_semibold().tabular_nums(true);
+                                    ui.text(name).text_sm().muted();
+                                });
+                                if let Some(about) = about {
+                                    ui.tooltip_with(&sum, about);
+                                }
+                            }
+                        });
                     });
                     for (name, list, tag) in [(t::games(), &games, false), (t::tags(), &tags, true)] {
                         ui.column().w_fill().gap(4).children(|ui| {
@@ -1784,6 +1803,7 @@ mod tests {
         let p = Path::new("a");
         let c = [clip(p, "", &["x"], &["Desktop", "Minecraft"], 60.0), clip(p, "", &["x", "y"], &["Minecraft", "Desktop"], 30.0), clip(p, "", &[], &["Desktop"], 5.0)];
         let all: Vec<&Clip> = c.iter().collect();
+        assert_eq!([0.5, 256.0, 2186.0, 7200.0].map(film_text), ["≈1 м", "≈117 м", "≈999 м", "≈3.3 км"]);
         let games = sums(&all, |c| vec![game(c)]);
         assert_eq!((games[0].name.as_str(), games[0].clips, games[0].secs, games[1].name.as_str()), ("Minecraft", 2, 90.0, "Desktop"));
         let tags = sums(&all, |c| c.tags.iter().map(String::as_str).collect());
