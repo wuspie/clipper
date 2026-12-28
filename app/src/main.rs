@@ -339,6 +339,7 @@ impl Clipper {
         let id = self.new_id();
         let sent = self.send(json!({ "cmd": "mark", "id": id }));
         self.before = system::front_window();
+        look::be_boring(self.config().boring);
         let suggested = self.game.as_ref().map_or("Desktop".to_owned(), |g| g.name.clone());
         let mut popup = Popup::new(id, suggested, self.config().buffer_secs.into(), system::monitor_of(self.before), self.config().film, self.config().stock());
         popup.dead = !sent;

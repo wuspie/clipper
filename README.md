@@ -31,6 +31,7 @@ No time to type? **Ctrl+F8** saves the whole buffer at once and tags the clip `#
 - Clips are shown as a list or as a grid with large pictures.
 - Pictures of clips are black and white. The settings have other kinds of film: colour, contrast, sepia, silver and two
   colours. The clips themselves stay as they are.
+- Clipper looks a little like a film. If that is too much, the settings have a boring mode.
 - A clip is compressed for Discord in one click and lands on the clipboard.
 - Settings and the list of clips stay in the folder of Clipper, so it is portable.
 - It goes online only to update itself, and that can be turned off.

@@ -129,6 +129,7 @@ impl Clipper {
     pub fn panel_ui(&mut self, ui: &mut Ui<'_>) {
         ui.request_repaint_after(Duration::from_secs(1));
         ui.set_locale(t::locale());
+        look::be_boring(self.config().boring);
         ui.column().fill().children(|ui| {
             ui.row().w_fill().h(50).pl(20).pr(10).gap(14).items_center().drag_window().children(|ui| {
                 ui.text("Clipper").text_size(15).font_semibold();
@@ -332,7 +333,27 @@ impl Clipper {
                             ui.switch(&mut p.draft.film, "").aria_label(t::film());
                         });
                     });
-                    setting(ui, false, t::stock(), p.draft.stock().about(), |ui| {
+                    setting(ui, false, t::boring(), t::boring_about(), |ui| {
+                        ui.spacer();
+                        ui.row().translate(8, 0).children(|ui| {
+                            ui.switch(&mut p.draft.boring, "").aria_label(t::boring());
+                        });
+                    });
+                    // Without film there is only the colour to choose.
+                    let boring = p.draft.boring;
+                    let name = if boring { t::color_pictures() } else { t::stock() };
+                    setting(ui, false, name, if boring { t::stock_grey_about() } else { p.draft.stock().about() }, |ui| {
+                        if boring {
+                            ui.spacer();
+                            let mut color = p.draft.color;
+                            ui.row().translate(8, 0).children(|ui| {
+                                ui.switch(&mut color, "").aria_label(name);
+                            });
+                            if color != p.draft.color {
+                                p.draft.set_stock(if color { Stock::Color } else { Stock::Grey });
+                            }
+                            return;
+                        }
                         // The latest clip on it, for the choice to be seen here.
                         if let Some(face) = &latest {
                             ui.image(face).size(57, 32).alt(t::clip_frame());
@@ -680,6 +701,39 @@ mod tests {
     }
 
     #[test]
+    fn a_boring_clipper_has_no_film() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        let mut app = Clipper::new(None, true);
+        app.config.lock().unwrap().set_stock(Stock::Sepia);
+        app.clips = vec![Clip { path: "a.mp4".into(), secs: 60.0, ..Clip::default() }];
+        app.open_settings();
+        app.panel.page = Page::Settings;
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 1600.0), Host(app));
+        h.frame();
+        assert!(h.find(Role::Switch, "Кадры в цвете").is_none());
+        h.click(Role::Switch, "Скучный режим");
+        // The film that was chosen is still known.
+        assert_eq!((h.app.0.panel.draft.boring, h.app.0.panel.draft.stock(), h.app.0.panel.draft.stock.as_str()), (true, Stock::Grey, "sepia"));
+        h.click(Role::Switch, "Кадры в цвете");
+        assert_eq!(h.app.0.panel.draft.stock(), Stock::Color);
+
+        for boring in [false, true] {
+            h.app.0.config.lock().unwrap().boring = boring;
+            h.app.0.panel.page = Page::Stats;
+            h.frame();
+            h.frame();
+            assert_eq!(h.find(Role::Label, "плёнки").is_none(), boring);
+            assert!(h.find(Role::Label, "на диске").is_some());
+        }
+    }
+
+    #[test]
     fn a_version_being_downloaded_has_a_bar() {
         struct Host(Clipper);
         impl cpui::App for Host {
@@ -727,7 +781,7 @@ mod tests {
 
     /// Draws every screen with the system's fonts into the folder `OUT`, as raw BGRA:
     /// `OUT=folder cargo test pictures -- --ignored`. `TAG=de` draws them in another language,
-    /// `COLOR=1` with pictures in colour.
+    /// `STOCK=sepia` with pictures on that film, `BORING=1` without anything of a film.
     #[test]
     #[ignore]
     fn pictures() {
@@ -737,6 +791,7 @@ mod tests {
         let out = PathBuf::from(std::env::var("OUT").unwrap());
         let tag = std::env::var("TAG").unwrap_or_default();
         let stock = crate::stock::tests::asked();
+        look::be_boring(std::env::var("BORING").is_ok());
         lang::choose(&tag);
         enum Screen {
             Popup(Popup),
@@ -846,6 +901,7 @@ mod tests {
         (app.hotkey_error, app.quick_error) = (None, None);
         app.update = State::Ready(2);
         app.config.lock().unwrap().set_stock(stock);
+        app.config.lock().unwrap().boring = look::boring();
         app.status = Some(Status {
             timeline, secs: 300.0, bytes: 90 << 20, encoder: "obs_nvenc_hevc_tex".into(), mode: "game".into(), bright: Some(200), active: true, ram: 290 << 20, ..Status::default()
         });

@@ -4,14 +4,14 @@ use std::time::{Duration, Instant};
 
 use cpui::{Bitmap, FillRule, Path, Rect, Sizing, Ui};
 
-use crate::look::{BLACK, PICKED, SURFACE};
+use crate::look::{self, BLACK, PICKED, SURFACE};
 use crate::text as t;
 
 /// How many clips are on it.
 pub const CLIPS: usize = 12;
 /// One picture, and the edges of the film above and below.
 const PICTURE: (f32, f32) = (112.0, 63.0);
-const BAND: f32 = 11.0;
+pub const BAND: f32 = 11.0;
 /// Of the corners of a frame.
 const CORNERS: f32 = 3.0;
 /// How much larger than its frame a picture is drawn. Its own corners are rounder, as in the list, and
@@ -39,7 +39,8 @@ fn seen(run: f32, w: f32, count: usize, pitch: f32) -> impl Iterator<Item = (usi
 }
 
 impl Reel {
-    /// As wide as its place. Without pictures the film is blank.
+    /// As wide as its place. Without pictures the film is blank. If it is to be boring, there are only
+    /// the pictures.
     pub fn show(&mut self, ui: &mut Ui<'_>, pictures: &[Bitmap]) {
         // Pictures go to whole pixels, each to the nearest. So all of the film runs by whole pixels, and
         // is as long in them, or pictures and holes would jump to and fro beside each other.
@@ -60,12 +61,15 @@ impl Reel {
         ui.stack().w_fill().h(HEIGHT).overflow_hidden().children(|ui| {
             ui.canvas(Sizing::FILL, Sizing::FILL).pointer_events_none().paint(|p| {
                 let (w, h) = p.size();
-                p.rect(Rect::new(0.0, 0.0, w, h), PICKED);
+                let plain = look::boring();
+                if !plain {
+                    p.rect(Rect::new(0.0, 0.0, w, h), PICKED);
+                }
                 // Paths, as boxes are fitted to whole pixels and would jump from one to the next.
                 let (mut holes, mut blank) = (Path::new(), Path::new());
                 let hole = pitch / 9.0;
                 let mut x = -(run % hole);
-                while x < w {
+                while x < w && !plain {
                     for y in [BAND / 2.0, h - BAND / 2.0] {
                         holes.rounded_rect(Rect::new(x + hole / 2.0 - 3.0, y - 2.25, 6.0, 4.5), 1.25);
                     }
@@ -76,7 +80,7 @@ impl Reel {
                     blank.rounded_rect(Rect::new(x, BAND, PICTURE.0, PICTURE.1), CORNERS);
                 }
                 p.fill_path(&holes, FillRule::NonZero, BLACK);
-                p.fill_path(&blank, FillRule::NonZero, SURFACE);
+                p.fill_path(&blank, FillRule::NonZero, if plain { PICKED } else { SURFACE });
             });
             if pictures.is_empty() {
                 return;

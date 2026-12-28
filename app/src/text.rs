@@ -242,6 +242,9 @@ texts! {
     stock_silver_about: "Cold and bluish, like night in silent films", "Холодная, с синевой, как ночь в немом кино", "Fría y azulada, como la noche en el cine mudo", "Fria e azulada, como a noite no cinema mudo", "Kühl und bläulich, wie die Nacht im Stummfilm";
     stock_two: "Two colours", "Двухцветная", "Dos colores", "Duas cores", "Zwei Farben";
     stock_two_about: "Red and green, like colour films of the 1920s", "Красный и зелёный, как в цветном кино 1920-х", "Rojo y verde, como el cine en color de los años 20", "Vermelho e verde, como o cinema em cores dos anos 1920", "Rot und Grün, wie im Farbfilm der 1920er";
+    boring: "Boring mode", "Скучный режим", "Modo aburrido", "Modo sem graça", "Langweiliger Modus";
+    boring_about: "Nothing looks like film: no perforation, no lines between frames", "Без эффекта плёнки: ни перфорации, ни полосок между кадрами", "Sin efecto de película: ni perforaciones ni líneas entre fotogramas", "Sem efeito de filme: nem perfurações nem linhas entre quadros", "Ohne Filmeffekt: keine Perforation, keine Linien zwischen Bildern";
+    color_pictures: "Pictures in colour", "Кадры в цвете", "Imágenes en color", "Imagens em cores", "Bilder in Farbe";
     discord_size: "Size for Discord", "Размер для Discord", "Tamaño para Discord", "Tamanho para o Discord", "Größe für Discord";
     discord_size_about: "Without Nitro 20 MB can be sent", "Без Nitro можно отправить 20 МБ", "Sin Nitro se pueden enviar 20 MB", "Sem o Nitro dá para enviar 20 MB", "Ohne Nitro gehen 20 MB";
     folder_about: "Each game gets a folder in it", "Внутри будет папка на каждую игру", "Dentro habrá una carpeta por juego", "Dentro haverá uma pasta por jogo", "Darin bekommt jedes Spiel einen Ordner";

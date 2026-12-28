@@ -39,6 +39,8 @@ pub struct Config {
     pub color: bool,
     /// The film they are shown on, a tag of `Stock::ALL`. It is empty in settings of older versions.
     pub stock: String,
+    /// Nothing looks like film: see `look::boring`.
+    pub boring: bool,
     /// Clips as cards with large pictures; else as a list.
     pub grid: bool,
     pub buffer_secs: u32,
@@ -70,6 +72,7 @@ impl Default for Config {
             film: true,
             color: false,
             stock: String::new(),
+            boring: false,
             grid: false,
             buffer_secs: 300,
             quality: 1,
@@ -135,10 +138,11 @@ impl Config {
     }
 
     /// The film for pictures of clips; black and white, as the rest of the look, if none is chosen.
+    /// Without film they are black and white or in colour, and the one chosen is kept for later.
     pub fn stock(&self) -> Stock {
         // An older version may have changed the colour since.
         let known = Stock::of(&self.stock).filter(|s| s.is_colored() == self.color);
-        known.unwrap_or(if self.color { Stock::Color } else { Stock::Grey })
+        known.filter(|_| !self.boring).unwrap_or(if self.color { Stock::Color } else { Stock::Grey })
     }
 
     pub fn set_stock(&mut self, stock: Stock) {
@@ -273,6 +277,14 @@ mod tests {
         // One of them has turned the colour on or off since, and one yet to come has other films.
         assert_eq!((read(r#"{"color":true,"stock":"sepia"}"#).stock(), read(r#"{"color":false,"stock":"two"}"#).stock()), (Stock::Color, Stock::Grey));
         assert_eq!(read(r#"{"color":true,"stock":"neon"}"#).stock(), Stock::Color);
+        // Without film only the colour is left of it, until there is film again.
+        for (stock, plain) in [(Stock::Sepia, Stock::Grey), (Stock::Contrast, Stock::Grey), (Stock::Two, Stock::Color)] {
+            let mut c = Config { boring: true, ..Config::default() };
+            c.set_stock(stock);
+            assert_eq!(c.stock(), plain);
+            c.boring = false;
+            assert_eq!(c.stock(), stock);
+        }
     }
 
     #[test]

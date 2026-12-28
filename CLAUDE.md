@@ -19,6 +19,7 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
 - Seven tests are ignored by default and run by name with `-- --ignored`:
   - `pictures` draws every screen as raw BGRA into the folder in `OUT`; use it to look at a change of the interface.
     `TAG` is the language, such as `de`; `STOCK` is the film for pictures of clips, such as `sepia`, in `real_frames` too.
+    `BORING=1` draws them without anything of a film.
   - `real_clip` checks the clip in `CLIP`: one video track and four of sound.
   - `real_cut` cuts the middle third of the clip in `CLIP` into the new file `OUT`.
   - `real_frames` decodes pictures of the clip in `CLIP` and draws the trim dialog and the list with them into the folder `OUT`. It
@@ -161,6 +162,7 @@ Read only the file you need. Update this map in the same step when you add, move
 - `app/src/icon.rs`: drawing the icon, for the app and for `build.rs`.
 - `app/src/look.rs`: theme, font and shared widgets. The look is black and white: meaning is told by brightness
   and shape, never by hue. Only pictures of clips may have colour, if the user chooses such a film.
+  With the setting `boring` nothing looks like film: what draws one asks `look::boring`. What moves stays.
   What moves goes on a spring without bounce, `Ui::spring` at its usual pace, and stands still with `motion` 0.
 - `app/src/config.rs`: settings, the clip list on disk, file names, reading MP4 files.
 - `app/src/update.rs`: finding, downloading and installing new versions, and putting the old one back.

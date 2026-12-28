@@ -1149,6 +1149,20 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_flies_into_the_note_of_a_boring_window_too() {
+        look::be_boring(true);
+        let mut h = host();
+        h.app.0.set_frames((0..26).map(|i| film::tests::scene(f64::from(i) * 12.0)).collect());
+        h.key(Key::End);
+        h.key(Key::End);
+        assert!(h.app.0.strip.is_some() && h.app.0.lies.is_some());
+        h.app.0.leave();
+        h.app.0.finish("Сохранено".into(), Level::Good);
+        h.key(Key::End);
+        assert!(h.app.0.scrap.is_some() && h.find(cpui_test::Role::Image, "Кадр клипа").is_some());
+    }
+
+    #[test]
     fn a_clip_shorter_than_a_picture_opens_to_the_whole_of_it() {
         let end = 586.0;
         for cut in [0.0, 300.0, 620.0] {

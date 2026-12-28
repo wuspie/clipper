@@ -164,7 +164,7 @@ pub fn cells(w: f32, h: f32) -> usize {
     ((w * 2.0) as usize * H / ((h * 2.0) as usize * W)).max(1)
 }
 
-/// The buffer as a strip of pictures with dark lines between them, its start on the left, for a
+/// The buffer as a strip of pictures with dark lines between them, unless it is to be boring, its start on the left, for a
 /// place `w` by `h`.
 pub fn strip(frames: &[Frame], secs: f64, w: f32, h: f32, stock: Stock) -> Option<Bitmap> {
     let (size, pixels) = laid(frames, secs, w, h, stock)?;
@@ -189,11 +189,12 @@ fn laid(frames: &[Frame], secs: f64, w: f32, h: f32, stock: Stock) -> Option<Lai
         .collect();
     let gain = gain(shown.iter().map(|f| f.bright()));
     let shown: Vec<Yuv<'_>> = shown.iter().filter_map(|f| Yuv::new(&f.small, (W, H))).collect();
+    let lines = !look::boring();
     let color = |x: usize, y: usize| {
         let at = x as f32 * cells as f32 / w as f32;
         let cell = (at as usize).min(cells - 1);
         let line = (at - at.round()).abs() * w as f32 / cells as f32;
-        if line < 1.5 && (1..cells).contains(&(at.round() as usize)) {
+        if lines && line < 1.5 && (1..cells).contains(&(at.round() as usize)) {
             return [11; 3];
         }
         shown[cell].at((at - cell as f32) * (W - 1) as f32, y as f32 * (H - 1) as f32 / h as f32, gain, stock)
@@ -218,6 +219,7 @@ impl Offcut {
         let (first, last) = ((from * Offcut::FINE) as usize, ((to * Offcut::FINE) as usize).min(wide));
         let size = (last.checked_sub(first).filter(|w| *w > 0)?, tall + 2 * edge);
         let pitch = w / (w / HOLES).round().max(1.0);
+        let (plain, thin) = (look::boring(), look::edge(band));
         let pixel = |i: usize| {
             let (x, y) = (first + i % size.0, i / size.0);
             let cover = inside(x, y, wide, size.1, look::CORNERS * Offcut::FINE);
@@ -226,6 +228,9 @@ impl Offcut {
                 return [r, g, b, 255];
             }
             let (px, py) = ((x as f32 + 0.5) / Offcut::FINE, (y as f32 + 0.5) / Offcut::FINE);
+            if plain {
+                return [48, 48, 48, if py > band - thin && py < h + band + thin { 255 } else { 0 }];
+            }
             let middle = if y < edge { band / 2.0 } else { h + band * 1.5 };
             let hole = (px.rem_euclid(pitch) - pitch / 2.0).abs() < 2.0 && (py - middle).abs() < band * 0.27;
             [48, 48, 48, if hole { 0 } else { (cover * 255.0) as u8 }]
@@ -341,6 +346,7 @@ impl Scrap {
     /// pixels with its middle at `middle`, which need not be a whole pixel.
     pub fn turned(&self, (w, h): (f32, f32), band: f32, angle: f32, n: usize, middle: (f32, f32), scale: f32) -> Option<Bitmap> {
         const SHADOW: f32 = Scrap::SHADOW;
+        let (plain, band) = (look::boring(), look::edge(band));
         let (wide, tall) = (w + 2.0 * Scrap::SIDE, h + 2.0 * band);
         // How far a place is outside of a box around the middle.
         let outside = |x: f32, y: f32, w: f32, h: f32, r: f32| {
@@ -357,7 +363,8 @@ impl Scrap {
             let (x, y) = (px * cos + py * sin, py * cos - px * sin);
             let d = outside(x, y, wide, tall, 3.5);
             let hole = ((x + wide / 2.0).rem_euclid(pitch) - pitch / 2.0, y.abs() - (h + band) / 2.0);
-            let film = cover(d) * (1.0 - cover(outside(hole.0, hole.1, pitch * 0.5, band * 0.5, 1.0)));
+            let hole = if plain { 0.0 } else { cover(outside(hole.0, hole.1, pitch * 0.5, band * 0.5, 1.0)) };
+            let film = cover(d) * (1.0 - hole);
             let shadow = if d > 0.0 { 0.4 * (1.0 - d / SHADOW).max(0.0).powi(2) } else { 0.0 };
             let alpha = film + (1.0 - film) * shadow;
             let shown = cover(outside(x, y, w, h, 1.5));
@@ -485,6 +492,18 @@ pub mod tests {
         // Without colours there is nothing else to show.
         assert_eq!(Yuv::new(&all[..8], (4, 2)).unwrap().at(0.0, 0.0, 2.0, Stock::Color), [108; 3]);
         assert!(Yuv::new(&all[..9], (4, 2)).is_none() && Yuv::new(&all[..7], (4, 2)).is_none());
+    }
+
+    #[test]
+    fn a_boring_strip_has_no_lines_between_its_pictures() {
+        let dark = |boring: bool| {
+            look::be_boring(boring);
+            let light = Frame::of(0.0, vec![128; bytes(COMES)]).unwrap();
+            let ((w, _), pixels) = laid(&[light], 60.0, 640.0, 28.0, Stock::Grey).unwrap();
+            pixels[..w].iter().filter(|p| p[0] < 50).count()
+        };
+        assert!(dark(false) > 20);
+        assert_eq!(dark(true), 0);
     }
 
     #[test]

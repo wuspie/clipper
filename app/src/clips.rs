@@ -1147,7 +1147,10 @@ impl Clipper {
             let tags = sums(&clips, |c| c.tags.iter().map(String::as_str).filter(|t| *t != INBOX).collect());
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().gap(18).pr(4).children(|ui| {
-                    ui.column().w_fill().h(reel::HEIGHT + 88.0).pt(14).bg(SURFACE).border(1, LINE).rounded(14).overflow_hidden().children(|ui| {
+                    let film = !look::boring();
+                    // Without the edges of the film their place is part of the room.
+                    let room = if film { 14.0 } else { 14.0 - reel::BAND };
+                    ui.column().w_fill().h(reel::HEIGHT + 74.0 + room).pt(room).bg(SURFACE).border(1, LINE).rounded(14).overflow_hidden().children(|ui| {
                         let l = &mut self.library;
                         let latest = clips.iter().rev().filter_map(|c| l.faces.entry(c.path.clone()).or_insert_with(|| load(&c.path, stock, grid)).clone());
                         let pictures: Vec<Bitmap> = latest.take(reel::CLIPS).collect();
@@ -1159,6 +1162,10 @@ impl Clipper {
                                 (film_text(all.secs), t::of_film(), Some(t::footage_about())),
                                 (size_text(all.bytes), t::on_disk(), None),
                             ] {
+                                // Metres of film.
+                                if about.is_some() && !film {
+                                    continue;
+                                }
                                 let (_, sum) = ui.column().gap(1).children_with_response(|ui| {
                                     ui.text(value).text_size(24).font_semibold().tabular_nums(true);
                                     ui.text(name).text_sm().muted();

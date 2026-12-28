@@ -141,6 +141,25 @@ pub fn timeline(ui: &mut Ui<'_>, height: f32, secs: f64, parts: &[Segment], kept
     });
 }
 
+// All windows are drawn by one thread, and each test has one of its own.
+thread_local!(static BORING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Whether nothing is to look like film, as the setting `boring` says: strips of pictures have no
+/// holes and no lines between the pictures, and amounts are plain bars. All moves as it does else.
+pub fn boring() -> bool {
+    BORING.get()
+}
+
+pub fn be_boring(boring: bool) {
+    BORING.set(boring);
+}
+
+/// How high the edges of a film are drawn that has room for `band`: if it is to be boring, they are
+/// thin lines close to the pictures.
+pub fn edge(band: f32) -> f32 {
+    if boring() { band.min(2.0) } else { band }
+}
+
 /// How wide a grip is, and the empty place between it and what is cut off.
 pub const HANDLE: f32 = 14.0;
 pub const GAP: f32 = 4.0;
@@ -154,6 +173,9 @@ pub const HOLES: f32 = 8.0;
 /// the end of the lit piece itself, outside of the cut: for the start and the end, whether there is
 /// one and whether the keys move it. `under` is the colour that the film lies on.
 pub fn film(p: &mut Painter<'_>, at: Rect, band: f32, (left, right): (f32, f32), grips: [Option<bool>; 2], lit: bool, under: Color) {
+    let plain = boring();
+    let (free, band) = (band - edge(band), edge(band));
+    let at = Rect::new(at.x, at.y + free, at.w, at.h - 2.0 * free);
     let (end, bottom, r) = (at.x + at.w, at.y + at.h, CORNERS);
     let mut bands = |x: f32, to: f32, [l, r]: [f32; 2], color| {
         p.rounded(Rect::new(x, at.y, to - x, band), [l, r, 0.0, 0.0], color);
@@ -168,7 +190,7 @@ pub fn film(p: &mut Painter<'_>, at: Rect, band: f32, (left, right): (f32, f32),
     }
     // As many as fit whole. One path, as boxes this small are fitted to whole pixels and come out
     // uneven.
-    let count = (at.w / HOLES).round().max(1.0);
+    let count = if plain { 0.0 } else { (at.w / HOLES).round().max(1.0) };
     let mut holes = Path::new();
     for i in 0..count as usize {
         let x = at.x + (i as f32 + 0.5) * at.w / count;
@@ -205,8 +227,11 @@ pub fn film(p: &mut Painter<'_>, at: Rect, band: f32, (left, right): (f32, f32),
 pub fn edges(p: &mut Painter<'_>, band: f32, lit: bool, under: Color) {
     let (w, h) = p.size();
     let mut holes = Path::new();
-    for y in [0.0, h - band] {
-        p.rect(Rect::new(0.0, y, w, band), if lit { WHITE } else { PICKED });
+    for y in [band - edge(band), h - band] {
+        p.rect(Rect::new(0.0, y, w, edge(band)), if lit { WHITE } else { PICKED });
+        if boring() {
+            continue;
+        }
         // From the right, where the film stays as it gets shorter.
         let mut x = w - HOLES / 2.0;
         while x > 2.0 {
@@ -223,6 +248,9 @@ pub fn edges(p: &mut Painter<'_>, band: f32, lit: bool, under: Color) {
 /// What a clip without a picture shows: a frame of the countdown before a film, `w` by `h`, with the
 /// place for a number in its middle. That is empty but for as much of the cross as it is `open`.
 pub fn leader(ui: &mut Ui<'_>, (w, h): (f32, f32), open: f32) {
+    if boring() {
+        return;
+    }
     ui.stack().absolute().left(0).top(0).size(w, h).children(|ui| {
         ui.canvas(w, h).pointer_events_none().paint(|p| {
             let (x, y, r) = (w / 2.0, h / 2.0, h * if h > 80.0 { 0.42 } else { 0.46 });
@@ -248,6 +276,12 @@ pub fn footage(ui: &mut Ui<'_>, part: f32) {
     ui.canvas(Sizing::FILL, 14).pointer_events_none().paint(|p| {
         const FRAME: f32 = 16.0;
         let (w, h) = p.size();
+        if boring() {
+            let bar = |w: f32| Rect::new(0.0, h / 2.0 - 3.0, w, 6.0);
+            p.rounded(bar(w), 3.0, RAISED);
+            p.rounded(bar((w * part).max(6.0)), 3.0, WHITE);
+            return;
+        }
         let w = (w * part).max(FRAME);
         // What is cut out of it is open: the row under it may be lit.
         let mut film = Path::new();
