@@ -819,6 +819,20 @@ mod tests {
                 if let Screen::Panel(app) = &mut screen {
                     app.rest();
                 }
+                // With clips that wait to be sorted.
+                let mut sorted = Vec::new();
+                if let Screen::Panel(app) = &mut screen {
+                    sorted = app.clips.clone();
+                    for i in 0..5 {
+                        let c = Clip { path: PathBuf::from(format!("inbox {i}.mp4")), title: String::new(), tags: vec![crate::clips::INBOX.into()], ..sorted[1].clone() };
+                        app.library.faces.insert(c.path.clone(), film::large(&frames, i * 4));
+                        app.clips.push(c);
+                    }
+                }
+                draw("inbox", (760.0, 720.0), &mut screen);
+                if let Screen::Panel(app) = &mut screen {
+                    app.clips = sorted;
+                }
                 // Its menu, the tags in that, and the dialog.
                 let mut target = cpui::Offscreen::with_fonts(760.0, 720.0, 1.5, &look::fonts()).unwrap();
                 let mut ctx = cpui::Context::new(look::theme());

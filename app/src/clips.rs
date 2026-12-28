@@ -22,6 +22,9 @@ use crate::{film, nlu, system};
 /// language, or a change of the language would part them.
 pub const INBOX: &str = "inbox";
 
+/// How many of them are shown over the list until all are asked for, so that it stays in sight.
+const WAITING: usize = 3;
+
 /// What is being typed in a dialog.
 #[derive(Default)]
 struct Typing {
@@ -32,6 +35,8 @@ struct Typing {
 #[derive(Default)]
 pub struct Library {
     query: Typing,
+    /// Whether all clips of the inbox are shown.
+    all_waiting: bool,
     /// Pictures of the clips shown lately.
     pub faces: HashMap<PathBuf, Option<Bitmap>>,
     /// Clips whose files are gone. They stay in the list on the disk: a file taken back out of the
@@ -87,6 +92,8 @@ struct Open {
 enum Act {
     /// Shows all that is known of a clip, or no more.
     Unfold(PathBuf),
+    /// Shows all clips of the inbox, or only the last ones.
+    Waiting(bool),
     Open(PathBuf),
     Show(PathBuf),
     Copy(PathBuf),
@@ -133,6 +140,38 @@ fn matches(clip: &Clip, query: &str) -> bool {
     }
     let all = format!("{} {} #{}", clip.title, clip.sources.join(" "), clip.tags.join(" #")).to_lowercase();
     query.to_lowercase().split_whitespace().all(|w| all.contains(w))
+}
+
+/// A row of the list.
+#[derive(Clone, Copy)]
+enum Row<'a> {
+    /// The name of a section, and how many clips are in it.
+    Head(&'a str, usize),
+    /// `waits` in the inbox.
+    Clip { clip: &'a Clip, waits: bool },
+    /// Shows this many more clips of the inbox, or only the last ones again if 0.
+    More(usize),
+}
+
+/// The list of `clips`: those of the inbox first, only the last ones unless `all`, and then the
+/// others. What is searched for is not divided, nor is a list without an inbox.
+fn rows<'a>(clips: Vec<&'a Clip>, searched: bool, all: bool) -> Vec<Row<'a>> {
+    let (waiting, others): (Vec<&Clip>, Vec<&Clip>) = clips.into_iter().partition(|c| !searched && c.tags.iter().any(|t| t == INBOX));
+    let row = |waits| move |clip| Row::Clip { clip, waits };
+    if waiting.is_empty() {
+        return others.into_iter().map(row(false)).collect();
+    }
+    let shown = if all { waiting.len() } else { waiting.len().min(WAITING) };
+    let mut rows = vec![Row::Head(INBOX, waiting.len())];
+    rows.extend(waiting[..shown].iter().copied().map(row(true)));
+    if waiting.len() > WAITING {
+        rows.push(Row::More(waiting.len() - shown));
+    }
+    if !others.is_empty() {
+        rows.push(Row::Head(t::clips(), others.len()));
+        rows.extend(others.into_iter().map(row(false)));
+    }
+    rows
 }
 
 /// The game a clip is of: the last in it, or else whatever there was.
@@ -545,6 +584,7 @@ impl Clipper {
         self.library.open.clear();
         self.library.unpick();
         self.library.in_bin = false;
+        self.library.all_waiting = false;
     }
 
     /// Whether Ctrl and Shift are held.
@@ -573,6 +613,10 @@ impl Clipper {
                     }
                     self.library.open.push(Open { path, stays: true, turn: 0.0, tall: 0.0, large });
                 }
+                ui.request_repaint();
+            }
+            Act::Waiting(all) => {
+                self.library.all_waiting = all;
                 ui.request_repaint();
             }
             Act::Open(path) => {
@@ -862,7 +906,10 @@ impl Clipper {
         let known = self.known_tags();
         let missing = self.library.missing.lock().unwrap().clone();
         let query = &self.library.query.text;
-        let shown: Vec<&Clip> = self.clips.iter().rev().filter(|c| !missing.contains(&c.path) && matches(c, query)).collect();
+        let found = self.clips.iter().rev().filter(|c| !missing.contains(&c.path) && matches(c, query)).collect();
+        let rows = rows(found, !query.trim().is_empty(), self.library.all_waiting);
+        // In the order they are seen in, which a range is selected by.
+        let shown: Vec<&Clip> = rows.iter().filter_map(|r| if let Row::Clip { clip, .. } = r { Some(*clip) } else { None }).collect();
         // What cannot be seen is not to be changed along with the rest.
         self.library.picked.retain(|p| shown.iter().any(|c| c.path == *p));
         let picked: Vec<&Clip> = shown.iter().copied().filter(|c| self.library.picked.contains(&c.path)).collect();
@@ -880,8 +927,23 @@ impl Clipper {
             let open = &mut self.library.open;
             // Those out of sight have nothing to finish.
             open.iter_mut().for_each(|o| o.turn = 0.0);
-            ui.list(shown.len()).estimated_row_height(ROW).fill().row_key(|i| shown[i].path.clone()).show(|ui, i| {
-                let c = shown[i];
+            let key = |i: usize| match rows[i] {
+                Row::Head(name, _) => (0, PathBuf::from(name)),
+                Row::More(_) => (1, PathBuf::new()),
+                Row::Clip { clip, .. } => (2, clip.path.clone()),
+            };
+            ui.list(rows.len()).estimated_row_height(ROW).fill().row_key(key).show(|ui, i| {
+                let (c, waits) = match rows[i] {
+                    Row::Head(name, count) => return look::heading(ui, name, count, i > 0),
+                    Row::More(more) => {
+                        let (name, icon) = if more > 0 { (t::more(more), IconName::ChevronDown) } else { (t::fewer().to_owned(), IconName::ChevronUp) };
+                        if ui.button(&name).icon(icon).ghost().clicked() {
+                            act = Some(Act::Waiting(more > 0));
+                        }
+                        return;
+                    }
+                    Row::Clip { clip, waits } => (clip, waits),
+                };
                 let face = faces.entry(c.path.clone()).or_insert_with(|| film::load_face(&c.path));
                 let open = open.iter_mut().find(|o| o.path == c.path);
                 let target = if open.as_ref().is_some_and(|o| o.stays) { 1.0 } else { 0.0 };
@@ -889,7 +951,7 @@ impl Clipper {
                 let (_, chosen) = ui.column().w_fill().bg(SURFACE.alpha(turn)).rounded(14).children(|ui| {
                     let large = open.as_ref().and_then(|o| o.large.as_ref());
                     let together = if picked.iter().any(|p| p.path == c.path) { &picked[..] } else { &[] };
-                    let chosen = clip_row(ui, c, large.or(face.as_ref()), turn, &known, together, shrinking);
+                    let chosen = clip_row(ui, c, large.or(face.as_ref()), turn, &known, together, (waits, shrinking));
                     if let Some(open) = open {
                         open.turn = turn;
                         details(ui, c, open);
@@ -1080,8 +1142,8 @@ fn details(ui: &mut Ui<'_>, c: &Clip, open: &mut Open) {
     open.tall = whole.rect().h;
 }
 
-/// `picked` are the clips selected, if this is one of them.
-fn clip_row(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, turn: f32, known: &[String], picked: &[&Clip], busy: bool) -> Option<Act> {
+/// `picked` are the clips selected, if this is one of them; `waits` is whether it is in the inbox.
+fn clip_row(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, turn: f32, known: &[String], picked: &[&Clip], (waits, busy): (bool, bool)) -> Option<Act> {
     let mut act = None;
     let items = |ui: &mut Ui<'_>| if picked.is_empty() { clip_items(ui, c, known, busy) } else { picked_items(ui, picked, known) };
     let (back, over) = if picked.is_empty() { (SURFACE.alpha(0.0), SURFACE) } else { (RAISED, RAISED) };
@@ -1091,12 +1153,14 @@ fn clip_row(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, turn: f32, known: 
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 let title = if c.title.is_empty() { game(c) } else { &c.title };
                 ui.text(title).text_size(16).font_semibold().truncate();
-                for tag in c.tags.iter().take(3) {
+                // Its section says that it is in the inbox.
+                let tags: Vec<&String> = c.tags.iter().filter(|t| !waits || *t != INBOX).collect();
+                for tag in tags.iter().copied().take(3) {
                     let chip = ui.key(tag, |ui| look::chip(ui, &format!("#{tag}"), false));
                     act = ui.dropdown_menu(&chip).children(|ui| tag_items(ui, tag)).flatten().or(act.take());
                 }
-                if c.tags.len() > 3 {
-                    ui.text(format_args!("+{}", c.tags.len() - 3)).text_sm().muted();
+                if tags.len() > 3 {
+                    ui.text(format_args!("+{}", tags.len() - 3)).text_sm().muted();
                 }
             });
             let about = format!("{} · {} · {}", c.sources.join(" + "), t::mb_fine(c.bytes as f64 / 1048576.0), when(&c.time));
@@ -1214,6 +1278,59 @@ mod tests {
         app.rename_clip(&path, "Клатч");
         assert!(app.clips[0].title == "Клатч" && tags(&app).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_inbox_is_over_the_other_clips() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        let mut app = Clipper::new(None, true);
+        app.clips = (0..5).map(|i| clip(Path::new(&format!("{i}.mp4")), &format!("Ждёт {i}"), &[INBOX], &["Roblox"], 30.0)).collect();
+        // Saved before the last of them, and still under them all.
+        app.clips.insert(4, clip(Path::new("5.mp4"), "Клатч", &["ace"], &["Roblox"], 30.0));
+        app.panel.page = Page::Clips;
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
+        let names = |h: &cpui_test::Harness<Host>| {
+            let all = ["INBOX", "Ждёт 4", "Ждёт 3", "Ждёт 2", "Ждёт 1", "Ждёт 0", "КЛИПЫ", "Клатч"];
+            let mut found: Vec<(f32, &str)> = all.into_iter().filter_map(|n| h.find(Role::Label, n).map(|e| (e.rect().y, n))).collect();
+            found.sort_by(|a, b| a.0.total_cmp(&b.0));
+            found.into_iter().map(|f| f.1).collect::<Vec<_>>().join(", ")
+        };
+        let few = "INBOX, Ждёт 4, Ждёт 3, Ждёт 2, КЛИПЫ, Клатч";
+        assert_eq!(names(&h), few);
+        assert!(h.find(Role::Label, "#inbox").is_none() && h.find(Role::Label, "#ace").is_some());
+        // A range goes by what is seen.
+        for (name, held) in [("Ждёт 2", (true, false)), ("Клатч", (false, true))] {
+            let row = h.get(Role::Label, name).rect();
+            h.app.0.library.held = held;
+            h.click_at((row.x + 300.0, row.y + 5.0));
+            h.app.0.library.held = (false, false);
+            h.frame();
+        }
+        assert_eq!(h.app.0.library.picked, HashSet::from(["2.mp4".into(), "5.mp4".into()]));
+        h.key(Key::Escape);
+
+        h.click(Role::Button, "Ещё 2");
+        h.settle();
+        assert_eq!(names(&h), "INBOX, Ждёт 4, Ждёт 3, Ждёт 2, Ждёт 1, Ждёт 0, КЛИПЫ, Клатч");
+        h.click(Role::Button, "Показать меньше");
+        h.settle();
+        assert_eq!(names(&h), few);
+
+        // A search is over all of them at once.
+        h.app.0.library.query.text = "#inbox".into();
+        h.settle();
+        assert_eq!(names(&h), "Ждёт 4, Ждёт 3, Ждёт 2, Ждёт 1, Ждёт 0");
+        h.app.0.library.query.text.clear();
+        // Sorted, they leave no section behind.
+        h.app.0.clips.iter_mut().for_each(|c| c.tags.retain(|t| t != INBOX));
+        h.settle();
+        assert_eq!(names(&h), "Ждёт 4, Клатч, Ждёт 3, Ждёт 2, Ждёт 1, Ждёт 0");
     }
 
     #[test]

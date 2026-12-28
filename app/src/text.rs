@@ -330,6 +330,8 @@ texts! {
     search_hint: "Name, game or #tag", "Название, игра или #тег", "Nombre, juego o #etiqueta", "Nome, jogo ou #tag", "Name, Spiel oder #Tag";
     press_hotkey(keys): "Press {keys} at any moment to save a clip", "Нажмите {keys} в любой момент, чтобы сохранить клип", "Pulsa {keys} en cualquier momento para guardar un clip", "Pressione {keys} a qualquer momento para salvar um clipe", "Drücke jederzeit {keys}, um einen Clip zu speichern";
     no_clips: "No clips yet", "Клипов пока нет", "Aún no hay clips", "Ainda não há clipes", "Noch keine Clips";
+    more(n): "{n} more", "Ещё {n}", "{n} más", "Mais {n}", "{n} weitere";
+    fewer: "Show fewer", "Показать меньше", "Mostrar menos", "Mostrar menos", "Weniger anzeigen";
     nothing_found: "Nothing found", "Ничего не найдено", "No se encontró nada", "Nada encontrado", "Nichts gefunden";
     nothing_to_count: "Nothing to count yet", "Считать пока нечего", "Aún no hay nada que contar", "Ainda não há nada para contar", "Noch nichts zu zählen";
     stats_later: "Statistics come with the first clip", "Статистика появится с первым клипом", "Las estadísticas llegarán con el primer clip", "As estatísticas virão com o primeiro clipe", "Die Statistik beginnt mit dem ersten Clip";

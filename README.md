@@ -20,7 +20,7 @@ fell down the stairs last 3 minutes #funny
 
 Clipper finds the length, the tag and the title in it. Without a length it keeps the whole buffer. **Enter** saves the clip.
 
-No time to type? **Ctrl+F8** saves the whole buffer at once and tags the clip `#inbox`, to be named later.
+No time to type? **Ctrl+F8** saves the whole buffer at once and tags the clip `#inbox`. Such clips wait at the top of the list until you give them a name or a tag.
 
 ## Good to know
 

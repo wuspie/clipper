@@ -158,6 +158,16 @@ pub fn progress(ui: &mut Ui<'_>, percent: u32, name: &str) {
     });
 }
 
+/// The name of a section of a list, small and quiet, with a line to how many there are in it. One
+/// that is `under` another stands apart from it.
+pub fn heading(ui: &mut Ui<'_>, name: &str, count: usize, under: bool) {
+    ui.row().w_fill().h(if under { 44 } else { 28 }).pt(if under { 16 } else { 0 }).px(8).gap(10).items_center().children(|ui| {
+        ui.text(name.to_uppercase()).text_size(11).font_medium().letter_spacing(0.8).text_color(DIM);
+        ui.row().w_fill().h(1).bg(LINE).children(|_| {});
+        ui.text(count).text_size(12).tabular_nums(true).text_color(DIM);
+    });
+}
+
 /// A short word in a rounded box: solid for the one that matters, outlined for the rest.
 pub fn chip(ui: &mut Ui<'_>, text: &str, solid: bool) -> Response {
     let c = ui.row().h(20).px(8).items_center().rounded_full();
