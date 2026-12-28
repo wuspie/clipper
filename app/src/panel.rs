@@ -840,6 +840,19 @@ mod tests {
                 }
                 draw("inbox", (760.0, 720.0), &mut screen);
                 if let Screen::Panel(app) = &mut screen {
+                    app.config.lock().unwrap().grid = true;
+                }
+                draw("grid", (760.0, 900.0), &mut screen);
+                draw("grid-narrow", (600.0, 720.0), &mut screen);
+                if let Screen::Panel(app) = &mut screen {
+                    app.library.unfold_example();
+                }
+                draw("grid-open", (760.0, 900.0), &mut screen);
+                if let Screen::Panel(app) = &mut screen {
+                    app.config.lock().unwrap().grid = false;
+                    app.library.fold();
+                }
+                if let Screen::Panel(app) = &mut screen {
                     app.clips = sorted;
                 }
                 // Its menu, the tags in that, and the dialog.

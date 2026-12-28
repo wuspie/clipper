@@ -240,9 +240,13 @@ pub fn move_face(old: &Path, new: &Path) {
     let _ = fs::rename(face_file(old), face_file(new));
 }
 
-/// Whether the face of a clip is of an older version, without colour.
-pub fn is_plain(path: &Path) -> bool {
-    fs::metadata(face_file(path)).is_ok_and(|m| [W * H, FACE.0 * FACE.1].contains(&(m.len() as usize)))
+/// Whether the face of a clip is of an older version and lacks what is to be shown: its `color`, or
+/// the `large` size.
+pub fn is_old(path: &Path, color: bool, large: bool) -> bool {
+    fs::metadata(face_file(path)).is_ok_and(|m| match m.len() as usize {
+        n if n == W * H => color || large,
+        n => color && n == FACE.0 * FACE.1,
+    })
 }
 
 /// The face of a clip for the list. Those of older versions may have only the size for that.
@@ -254,6 +258,15 @@ pub fn load_face(path: &Path, color: bool) -> Option<Bitmap> {
     let face = Yuv::new(&face, (W, H))?;
     let gain = gain(std::iter::once(face.bright));
     bitmap(W, H, 14.0, |x, y| face.at(x as f32, y as f32, gain, color))
+}
+
+/// The corners of a face that is shown on a card, which is smaller than one unfolded.
+const CARD_CORNERS: f32 = 20.0;
+
+/// The face of a clip for a card. A small one of an older version is better than none.
+pub fn load_card(path: &Path, color: bool) -> Option<Bitmap> {
+    let face = fs::read(face_file(path)).ok()?;
+    picture(&[], FACE, &face, CARD_CORNERS, color).or_else(|| load_face(path, color))
 }
 
 /// The same picture as large as it is kept, and as bright.
@@ -314,17 +327,19 @@ pub mod tests {
         assert!(face == half && richest(std::iter::empty()).is_none());
 
         let path = std::env::temp_dir().join(format!("clipper-face-{}.mp4", std::process::id()));
-        assert!(!is_plain(&path));
+        assert!(!is_old(&path, true, true));
         save_face(&path, &face).unwrap();
         for color in [false, true] {
             assert_eq!((load_face(&path, color).unwrap().size(), load_large(&path, color).unwrap().size()), ((128, 72), (512, 288)));
         }
-        assert!(!is_plain(&path));
+        assert!(!is_old(&path, true, true));
         // Of older versions: only brightness, and before that only small.
         save_face(&path, &face[..FACE.0 * FACE.1]).unwrap();
-        assert!(is_plain(&path) && load_face(&path, true).is_some() && load_large(&path, true).is_some());
+        assert!(is_old(&path, true, false) && !is_old(&path, false, true));
+        assert!(load_face(&path, true).is_some() && load_large(&path, true).is_some());
         save_face(&path, &[7; W * H]).unwrap();
-        assert!(is_plain(&path) && load_face(&path, true).is_some() && load_large(&path, true).is_none());
+        assert!(is_old(&path, true, false) && is_old(&path, false, true) && !is_old(&path, false, false));
+        assert!(load_face(&path, true).is_some() && load_card(&path, true).is_some() && load_large(&path, true).is_none());
         drop_face(&path);
         assert!(load_face(&path, false).is_none());
     }

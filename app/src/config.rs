@@ -36,6 +36,8 @@ pub struct Config {
     pub film: bool,
     /// Pictures of clips in colour; else black and white, as the rest of the look.
     pub color: bool,
+    /// Clips as cards with large pictures; else as a list.
+    pub grid: bool,
     pub buffer_secs: u32,
     pub quality: u8,
     pub codec: String,
@@ -64,6 +66,7 @@ impl Default for Config {
             discord_mb: 20,
             film: true,
             color: false,
+            grid: false,
             buffer_secs: 300,
             quality: 1,
             codec: "av1".into(),

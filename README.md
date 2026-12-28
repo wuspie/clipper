@@ -28,6 +28,7 @@ No time to type? **Ctrl+F8** saves the whole buffer at once and tags the clip `#
 - The game, the microphone and Discord get sound tracks of their own.
 - If the folder of clips is full, a clip goes to another disk inside the computer. This can be turned off.
 - Clips are trimmed without losing quality.
+- Clips are shown as a list or as a grid with large pictures.
 - Pictures of clips are black and white. Colour can be turned on in the settings.
 - A clip is compressed for Discord in one click and lands on the clipboard.
 - Settings and the list of clips stay in the folder of Clipper, so it is portable.

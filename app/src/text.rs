@@ -329,6 +329,8 @@ texts! {
     drop_tag_about(clips): "{clips}: the files stay, only the tag goes", "{clips}: файлы останутся, пропадёт только тег", "{clips}: los archivos se quedan, solo se va la etiqueta", "{clips}: os arquivos ficam, só a tag some", "{clips}: Die Dateien bleiben, nur der Tag verschwindet";
     remove: "Remove", "Убрать", "Quitar", "Remover", "Entfernen";
     not_renamed(e): "The file is not renamed, it may be open: {e}", "Файл не переименован, возможно, он открыт: {e}", "El archivo no se renombró, puede que esté abierto: {e}", "O arquivo não foi renomeado, pode estar aberto: {e}", "Die Datei wurde nicht umbenannt, vielleicht ist sie geöffnet: {e}";
+    as_grid: "Show as a grid", "Показать сеткой", "Ver en cuadrícula", "Ver em grade", "Als Raster zeigen";
+    as_list: "Show as a list", "Показать списком", "Ver como lista", "Ver em lista", "Als Liste zeigen";
     search_hint: "Name, game or #tag", "Название, игра или #тег", "Nombre, juego o #etiqueta", "Nome, jogo ou #tag", "Name, Spiel oder #Tag";
     press_hotkey(keys): "Press {keys} at any moment to save a clip", "Нажмите {keys} в любой момент, чтобы сохранить клип", "Pulsa {keys} en cualquier momento para guardar un clip", "Pressione {keys} a qualquer momento para salvar um clipe", "Drücke jederzeit {keys}, um einen Clip zu speichern";
     no_clips: "No clips yet", "Клипов пока нет", "Aún no hay clips", "Ainda não há clipes", "Noch keine Clips";

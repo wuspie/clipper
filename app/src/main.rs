@@ -281,8 +281,8 @@ impl Clipper {
         if new.games != old.games {
             self.send_scene();
         }
-        if new.color != old.color {
-            self.library.recolor();
+        if (new.color, new.grid) != (old.color, old.grid) {
+            self.library.redraw();
         }
         new.save()
     }

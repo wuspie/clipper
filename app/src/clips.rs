@@ -1,5 +1,6 @@
 //! The clips: their list, what can be done with them and with their tags, and what they add up to.
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 use cpui::{Align, Bitmap, IconName, Key, Motion, Rect, Response, Sizing, Style, Ui};
 
 use crate::{Clipper, Message};
-use crate::config::{self, Clip};
+use crate::config::{self, Clip, Config};
 use crate::frames::Making;
 use crate::glow::Selection;
 use crate::look::{self, DIM, LINE, RAISED, SOFT, SURFACE, WHITE};
@@ -22,7 +23,8 @@ use crate::{film, nlu, system};
 /// language, or a change of the language would part them.
 pub const INBOX: &str = "inbox";
 
-/// How many of them are shown over the list until all are asked for, so that it stays in sight.
+/// How many of them are shown over the list until all are asked for, so that it stays in sight. In
+/// the grid it is one line.
 const WAITING: usize = 3;
 
 /// What is being typed in a dialog.
@@ -69,9 +71,9 @@ pub struct Library {
     open: Vec<Open>,
     /// Faces on their way out of the files.
     making: Vec<Making>,
-    /// Faces without colour that were seen while there should be some, and are to be made anew; and
-    /// those that this was begun for, as it may fail.
-    plain: Vec<PathBuf>,
+    /// Faces of older versions that were seen and lack what should be shown, and are to be made anew;
+    /// and those that this was begun for, as it may fail.
+    old: Vec<PathBuf>,
     tried: HashSet<PathBuf>,
     /// The clip being trimmed.
     pub trim: Option<Trim>,
@@ -157,18 +159,18 @@ enum Row<'a> {
     More(usize),
 }
 
-/// The list of `clips`: those of the inbox first, only the last ones unless `all`, and then the
+/// The list of `clips`: those of the inbox first, only the last `few` unless `all`, and then the
 /// others. What is searched for is not divided, nor is a list without an inbox.
-fn rows<'a>(clips: Vec<&'a Clip>, searched: bool, all: bool) -> Vec<Row<'a>> {
+fn rows<'a>(clips: Vec<&'a Clip>, searched: bool, all: bool, few: usize) -> Vec<Row<'a>> {
     let (waiting, others): (Vec<&Clip>, Vec<&Clip>) = clips.into_iter().partition(|c| !searched && c.tags.iter().any(|t| t == INBOX));
     let row = |waits| move |clip| Row::Clip { clip, waits };
     if waiting.is_empty() {
         return others.into_iter().map(row(false)).collect();
     }
-    let shown = if all { waiting.len() } else { waiting.len().min(WAITING) };
+    let shown = if all { waiting.len() } else { waiting.len().min(few) };
     let mut rows = vec![Row::Head(INBOX, waiting.len())];
     rows.extend(waiting[..shown].iter().copied().map(row(true)));
-    if waiting.len() > WAITING {
+    if waiting.len() > few {
         rows.push(Row::More(waiting.len() - shown));
     }
     if !others.is_empty() {
@@ -176,6 +178,19 @@ fn rows<'a>(clips: Vec<&'a Clip>, searched: bool, all: bool) -> Vec<Row<'a>> {
         rows.extend(others.into_iter().map(row(false)));
     }
     rows
+}
+
+/// Which of `rows` are beside each other, `columns` clips at most.
+fn lines(rows: &[Row<'_>], columns: usize) -> Vec<Range<usize>> {
+    let mut lines: Vec<Range<usize>> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let clip = |i: usize| matches!(rows[i], Row::Clip { .. });
+        match lines.last_mut() {
+            Some(line) if matches!(row, Row::Clip { .. }) && clip(line.start) && line.len() < columns => line.end = i + 1,
+            _ => lines.push(i..i + 1),
+        }
+    }
+    lines
 }
 
 /// The game a clip is of: the last in it, or else whatever there was.
@@ -451,16 +466,22 @@ impl Library {
         self.picked = self.faces.keys().filter(|p| !p.to_string_lossy().contains(" 0.")).cloned().collect();
     }
 
+    #[cfg(test)]
+    pub fn unfold_example(&mut self) {
+        let path = PathBuf::from("inbox 3.mp4");
+        self.open.push(Open { large: self.faces[&path].clone(), path, stays: true, turn: 0.0, tall: 0.0 });
+    }
+
     /// Forgets the clip that is unfolded, with its pictures.
     pub fn fold(&mut self) {
         self.open.clear();
     }
 
-    /// Draws the pictures anew, with colour or without.
-    pub fn recolor(&mut self) {
+    /// Draws the pictures anew, as the settings now have them.
+    pub fn redraw(&mut self) {
         self.faces.clear();
         self.open.clear();
-        self.plain.clear();
+        self.old.clear();
         self.tried.clear();
     }
 
@@ -570,10 +591,10 @@ impl Clipper {
         }));
     }
 
-    /// Makes the next of the faces without colour anew: one at a time, as a game may be running.
-    fn color_next(&mut self) {
-        while self.library.making.is_empty() && !self.library.plain.is_empty() {
-            let path = self.library.plain.remove(0);
+    /// Makes the next of the faces of older versions anew: one at a time, as a game may be running.
+    fn renew_next(&mut self) {
+        while self.library.making.is_empty() && !self.library.old.is_empty() {
+            let path = self.library.old.remove(0);
             if let Some(secs) = self.clips.iter().find(|c| c.path == path).map(|c| c.secs) {
                 self.make_face(&path, secs);
             }
@@ -630,7 +651,7 @@ impl Clipper {
                 if !known {
                     let color = self.config().color;
                     let large = film::load_large(&path, color);
-                    if (large.is_none() || (color && film::is_plain(&path)))
+                    if (large.is_none() || film::is_old(&path, color, true))
                         && let Some(secs) = self.clips.iter().find(|c| c.path == path).map(|c| c.secs)
                     {
                         self.make_face(&path, secs);
@@ -876,11 +897,11 @@ impl Clipper {
                 ui.empty(t::bin_empty()).description(t::bin_about()).icon(IconName::Trash);
             }
         } else {
-            let color = self.config().color;
+            let Config { color, grid, .. } = self.config();
             let faces = &mut self.library.faces;
             ui.list(shown.len()).estimated_row_height(ROW).fill().row_key(|i| shown[i].0.from.clone()).show(|ui, i| {
                 let (b, c) = shown[i];
-                let face = faces.entry(c.path.clone()).or_insert_with(|| film::load_face(&c.path, color));
+                let face = faces.entry(c.path.clone()).or_insert_with(|| load(&c.path, color, grid));
                 ui.row().w_fill().h(ROW).px(8).gap(12).items_center().children(|ui| {
                     ui.column().w_fill().ml(SMALL.0 + 12.0).gap(2).children(|ui| {
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -913,8 +934,10 @@ impl Clipper {
         if self.library.in_bin {
             return self.bin_ui(ui);
         }
-        self.color_next();
-        let mut bin = false;
+        self.renew_next();
+        let (mut bin, mut turn_over) = (false, false);
+        let Config { color, grid, .. } = self.config();
+        let width = ui.available_width();
         ui.row().w_fill().gap(8).children(|ui| {
             let query = &mut self.library.query;
             field(ui, &mut query.text, &mut query.selection, t::search_hint(), Some(IconName::Search), false);
@@ -923,8 +946,14 @@ impl Clipper {
                 let _ = std::fs::create_dir_all(&folder);
                 system::open(&folder, "open", "");
             }
+            let (name, icon) = if grid { (t::as_list(), IconName::List) } else { (t::as_grid(), IconName::Modules) };
+            turn_over = ui.button(name).icon(icon).icon_only().tooltip(name).clicked();
             bin = ui.button(t::bin()).icon(IconName::Trash).icon_only().tooltip(t::bin()).clicked();
         });
+        if turn_over {
+            self.panel.error = self.apply(Config { grid: !grid, ..self.config() }).err();
+            ui.request_repaint();
+        }
         if bin {
             self.open_bin();
             ui.request_repaint();
@@ -933,7 +962,9 @@ impl Clipper {
         let missing = self.library.missing.lock().unwrap().clone();
         let query = &self.library.query.text;
         let found = self.clips.iter().rev().filter(|c| !missing.contains(&c.path) && matches(c, query)).collect();
-        let rows = rows(found, !query.trim().is_empty(), self.library.all_waiting);
+        let (columns, card) = if grid { cards(width) } else { (1, 0.0) };
+        let rows = rows(found, !query.trim().is_empty(), self.library.all_waiting, if grid { columns } else { WAITING });
+        let lines = lines(&rows, columns);
         // In the order they are seen in, which a range is selected by.
         let shown: Vec<&Clip> = rows.iter().filter_map(|r| if let Row::Clip { clip, .. } = r { Some(*clip) } else { None }).collect();
         // What cannot be seen is not to be changed along with the rest.
@@ -946,20 +977,22 @@ impl Clipper {
             ui.empty(if query.is_empty() { t::no_clips() } else { t::nothing_found() }).description(hint).icon(IconName::Film);
         } else {
             // Only those on the screen, more or less.
-            let color = self.config().color;
-            let Library { faces, plain, tried, open, .. } = &mut self.library;
-            if faces.len() > 80 {
+            let Library { faces, old, tried, open, .. } = &mut self.library;
+            let tall = if grid { card * 9.0 / 16.0 + UNDER + GAP } else { ROW };
+            // More than there are at once, or they would be read anew in each frame.
+            let most = if grid { columns * ((ui.window_size().1 / tall) as usize + 6) } else { 80 };
+            if faces.len() > most {
                 faces.clear();
             }
             // Those out of sight have nothing to finish.
             open.iter_mut().for_each(|o| o.turn = 0.0);
-            let key = |i: usize| match rows[i] {
+            let key = |i: usize| match rows[lines[i].start] {
                 Row::Head(name, _) => (0, PathBuf::from(name)),
                 Row::More(_) => (1, PathBuf::new()),
                 Row::Clip { clip, .. } => (2, clip.path.clone()),
             };
-            ui.list(rows.len()).estimated_row_height(ROW).fill().row_key(key).show(|ui, i| {
-                let (c, waits) = match rows[i] {
+            ui.list(lines.len()).estimated_row_height(tall).fill().row_key(key).show(|ui, i| {
+                let (c, waits) = match rows[lines[i].start] {
                     Row::Head(name, count) => return look::heading(ui, name, count, i > 0),
                     Row::More(more) => {
                         let (name, icon) = if more > 0 { (t::more(more), IconName::ChevronDown) } else { (t::fewer().to_owned(), IconName::ChevronUp) };
@@ -970,29 +1003,60 @@ impl Clipper {
                     }
                     Row::Clip { clip, waits } => (clip, waits),
                 };
-                let face = faces.entry(c.path.clone()).or_insert_with(|| {
-                    if color && film::is_plain(&c.path) && tried.insert(c.path.clone()) {
-                        plain.push(c.path.clone());
-                    }
-                    film::load_face(&c.path, color)
-                });
+                let mut face = |path: &PathBuf| {
+                    let load = || {
+                        if film::is_old(path, color, grid) && tried.insert(path.clone()) {
+                            old.push(path.clone());
+                        }
+                        load(path, color, grid)
+                    };
+                    faces.entry(path.clone()).or_insert_with(load).clone()
+                };
+                let together = |c: &Clip| if picked.iter().any(|p| p.path == c.path) { &picked[..] } else { &[] };
+                let unfold = |ui: &mut Ui<'_>, open: Option<&Open>| {
+                    let target = if open.is_some_and(|o| o.stays) { 1.0 } else { 0.0 };
+                    ui.animate_with("unfold", target, Motion::new(0.26).cubic_bezier(0.2, 0.0, 0.0, 1.0))
+                };
+                if grid {
+                    let line: Vec<(&Clip, bool)> = rows[lines[i].clone()].iter().filter_map(|r| if let Row::Clip { clip, waits } = r { Some((*clip, *waits)) } else { None }).collect();
+                    ui.column().w_fill().pb(GAP).children(|ui| {
+                        ui.row().w_fill().gap(GAP).items_start().children(|ui| {
+                            for (c, waits) in &line {
+                                let stays = open.iter().any(|o| o.stays && o.path == c.path);
+                                let chosen = ui.key(&c.path, |ui| clip_card(ui, c, face(&c.path).as_ref(), (card, stays), &known, together(c), (*waits, shrinking)));
+                                act = chosen.or(act.take());
+                            }
+                        });
+                        // Under all of the line, for the one that is unfolded and those still folding.
+                        for (c, _) in &line {
+                            ui.key(&c.path, |ui| {
+                                let turn = unfold(ui, open.iter().find(|o| o.path == c.path));
+                                if let Some(open) = open.iter_mut().find(|o| o.path == c.path) {
+                                    open.turn = turn;
+                                    let small = face(&c.path);
+                                    ui.column().w_fill().mt(4.0 * turn).bg(SURFACE.alpha(turn)).rounded(12).children(|ui| details(ui, c, open, Some(small.as_ref())));
+                                }
+                            });
+                        }
+                    });
+                    return;
+                }
+                let face = face(&c.path);
                 let open = open.iter_mut().find(|o| o.path == c.path);
-                let target = if open.as_ref().is_some_and(|o| o.stays) { 1.0 } else { 0.0 };
-                let turn = ui.animate_with("unfold", target, Motion::new(0.26).cubic_bezier(0.2, 0.0, 0.0, 1.0));
+                let turn = unfold(ui, open.as_deref());
                 let (_, chosen) = ui.column().w_fill().bg(SURFACE.alpha(turn)).rounded(14).children(|ui| {
                     let large = open.as_ref().and_then(|o| o.large.as_ref());
-                    let together = if picked.iter().any(|p| p.path == c.path) { &picked[..] } else { &[] };
-                    let chosen = clip_row(ui, c, large.or(face.as_ref()), turn, &known, together, (waits, shrinking));
+                    let chosen = clip_row(ui, c, large.or(face.as_ref()), turn, &known, together(c), (waits, shrinking));
                     if let Some(open) = open {
                         open.turn = turn;
-                        details(ui, c, open);
+                        details(ui, c, open, None);
                     }
                     ((), chosen)
                 });
                 act = chosen.or(act.take());
             });
             self.library.open.retain(|o| o.stays || o.turn > 0.0);
-            if self.library.making.is_empty() && !self.library.plain.is_empty() {
+            if self.library.making.is_empty() && !self.library.old.is_empty() {
                 ui.request_repaint();
             }
         }
@@ -1107,6 +1171,24 @@ const ROW: f32 = 58.0;
 /// The small picture of a clip.
 const SMALL: (f32, f32) = (75.0, 42.0);
 
+/// Between cards, and how high the text under the picture of one is.
+const GAP: f32 = 12.0;
+const UNDER: f32 = 50.0;
+/// The narrowest card. In a wide window they grow, as there is a picture in memory for each.
+const NARROW: f32 = 200.0;
+const MOST: f32 = 6.0;
+
+/// How many cards are beside each other in this width, and how wide they are.
+fn cards(width: f32) -> (usize, f32) {
+    let columns = (((width + GAP) / (NARROW.max(width / MOST) + GAP)) as usize).max(1);
+    (columns, (width - GAP * (columns - 1) as f32) / columns as f32)
+}
+
+/// The face of a clip in the size for the list or the grid.
+fn load(path: &Path, color: bool, grid: bool) -> Option<Bitmap> {
+    if grid { film::load_card(path, color) } else { film::load_face(path, color) }
+}
+
 /// How far the picture is on its way down, and in its growth: it grows once it is under the title,
 /// which takes its place meanwhile, so that it never covers it.
 fn phases(turn: f32) -> (f32, f32) {
@@ -1123,12 +1205,7 @@ fn picture(ui: &mut Ui<'_>, c: &Clip, picture: Option<&Bitmap>, turn: f32, picke
             ui.image(picture).size(w, h).alt(t::clip_frame());
         }
         if picked {
-            ui.stack().absolute().left(4).top(4).size(18, 18).children(|ui| {
-                ui.canvas(18, 18).pointer_events_none().aria_label(t::picked()).paint(|p| {
-                    p.rounded(Rect::new(0.0, 0.0, 18.0, 18.0), 9.0, WHITE);
-                    p.icon(IconName::Check, Rect::new(3.0, 3.0, 12.0, 12.0), look::BLACK);
-                });
-            });
+            check(ui, 4.0);
         }
         // Unfolded, the length is among the details.
         if turn >= 1.0 {
@@ -1149,8 +1226,19 @@ fn picture(ui: &mut Ui<'_>, c: &Clip, picture: Option<&Bitmap>, turn: f32, picke
     });
 }
 
-/// All that is known of a clip, beside the place of its large picture.
-fn details(ui: &mut Ui<'_>, c: &Clip, open: &mut Open) {
+/// The mark of a clip that is selected, this far from the corner of its picture.
+fn check(ui: &mut Ui<'_>, at: f32) {
+    ui.stack().absolute().left(at).top(at).size(18, 18).children(|ui| {
+        ui.canvas(18, 18).pointer_events_none().aria_label(t::picked()).paint(|p| {
+            p.rounded(Rect::new(0.0, 0.0, 18.0, 18.0), 9.0, WHITE);
+            p.icon(IconName::Check, Rect::new(3.0, 3.0, 12.0, 12.0), look::BLACK);
+        });
+    });
+}
+
+/// All that is known of a clip, beside the place of its large picture. Under a line of cards the
+/// picture is drawn here, or the one of the `card` until it is there.
+fn details(ui: &mut Ui<'_>, c: &Clip, open: &mut Open, card: Option<Option<&Bitmap>>) {
     let mut rows: Vec<(&str, String)> = vec![(t::from_sources(), c.sources.join(" + "))];
     if !c.tags.is_empty() {
         rows.push((t::tags(), format!("#{}", c.tags.join(" #"))));
@@ -1160,8 +1248,12 @@ fn details(ui: &mut Ui<'_>, c: &Clip, open: &mut Open) {
     rows.push((t::saved_at(), when(&c.time)));
     rows.push((t::file(), c.path.display().to_string()));
     let part = if open.turn < 1.0 { Style::column().w_fill().h(open.tall * open.turn).overflow_hidden() } else { Style::column().w_fill() };
-    let (_, whole) = ui.column().style(part).children(|ui| ui.row().w_fill().px(8).pb(12).gap(16).items_start().children_with_response(|ui| {
-        ui.stack().size(LARGE.0, LARGE.1).children(|_| {});
+    let (_, whole) = ui.column().style(part).children(|ui| ui.row().w_fill().px(8).pt(if card.is_some() { 8.0 } else { 0.0 }).pb(if card.is_some() { 8.0 } else { 12.0 }).gap(16).items_start().children_with_response(|ui| {
+        ui.stack().size(LARGE.0, LARGE.1).children(|ui| {
+            if let Some(picture) = card.and_then(|small| open.large.as_ref().or(small)) {
+                ui.image(picture).size(LARGE.0, LARGE.1).alt(t::clip_frame());
+            }
+        });
         ui.column().w_fill().gap(6).children(|ui| {
             for (name, value) in &rows {
                 ui.key(name, |ui| {
@@ -1209,6 +1301,51 @@ fn clip_row(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, turn: f32, known: 
     });
     let act = ui.context_menu(&row).children(items).flatten().or(act);
     act.or_else(|| row.clicked().then(|| Act::Unfold(c.path.clone())))
+}
+
+/// A clip in the grid, `width` wide. One that `stays` unfolded is lit, as its details are under the
+/// whole line. The rest is as in `clip_row`.
+fn clip_card(ui: &mut Ui<'_>, c: &Clip, face: Option<&Bitmap>, (width, stays): (f32, bool), known: &[String], picked: &[&Clip], (waits, busy): (bool, bool)) -> Option<Act> {
+    let mut act = None;
+    let items = |ui: &mut Ui<'_>| if picked.is_empty() { clip_items(ui, c, known, busy) } else { picked_items(ui, picked, known) };
+    let (back, over) = match (picked.is_empty(), stays) {
+        (false, _) => (RAISED, RAISED),
+        (true, true) => (SURFACE, SURFACE),
+        (true, false) => (SURFACE.alpha(0.0), SURFACE),
+    };
+    let tall = width * 9.0 / 16.0;
+    let (_, card) = ui.column().w(width).rounded(10).bg(back).hover(|s| s.bg(over)).children_with_response(|ui| {
+        ui.stack().size(width, tall).bg(RAISED).rounded(10).children(|ui| {
+            if let Some(face) = face {
+                ui.image(face).size(width, tall).alt(t::clip_frame());
+            }
+            if !picked.is_empty() {
+                check(ui, 8.0);
+            }
+            ui.row().fill().items_end().justify_end().p(6).children(|ui| {
+                ui.row().h(18).px(6).items_center().bg(look::BLACK.alpha(0.78)).rounded(6).children(|ui| {
+                    ui.text(nlu::clock_text(c.length())).text_size(12).font_semibold().tabular_nums(true);
+                });
+            });
+        });
+        ui.row().w_fill().h(UNDER).pl(8).pr(4).gap(2).items_center().children(|ui| {
+            ui.column().w_fill().gap(2).children(|ui| {
+                ui.text(if c.title.is_empty() { game(c) } else { &c.title }).text_size(14).font_semibold().truncate();
+                let tags = c.tags.iter().filter(|t| !waits || *t != INBOX).map(|t| format!("#{t}"));
+                // A name that is that of the game is not told twice.
+                let about: Vec<String> = tags.chain((!c.title.is_empty()).then(|| game(c).to_owned())).chain([when(&c.time)]).collect();
+                ui.text(about.join(" · ")).text_sm().muted().truncate();
+            });
+            if ui.button(t::open()).icon(IconName::Play).icon_only().small().ghost().tooltip(t::open()).clicked() {
+                act = Some(Act::Open(c.path.clone()));
+            }
+            let name = t::clip_actions();
+            let button = ui.button(name).icon(IconName::More).icon_only().small().ghost().tooltip(name).response();
+            act = ui.dropdown_menu(&button).align(Align::End).children(items).flatten().or(act.take());
+        });
+    });
+    let act = ui.context_menu(&card).children(items).flatten().or(act);
+    act.or_else(|| card.clicked().then(|| Act::Unfold(c.path.clone())))
 }
 
 #[cfg(test)]
@@ -1368,6 +1505,77 @@ mod tests {
     }
 
     #[test]
+    fn clips_are_shown_as_cards() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        use cpui_test::Role;
+        assert_eq!((cards(720.0).0, cards(560.0).0, cards(100.0)), (3, 2, (1, 100.0)));
+        assert!(cards(1880.0).0 == 5 && cards(3800.0).0 == 5);
+        let mut app = Clipper::new(None, true);
+        app.clips = (0..9).map(|i| clip(Path::new(&format!("{i}.mp4")), &format!("Клип {i}"), if i > 4 { &[INBOX] } else { &[] }, &["Roblox"], 30.0)).collect();
+        app.config.lock().unwrap().grid = true;
+        app.panel.page = Page::Clips;
+        let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
+        h.settle();
+        let at = |h: &cpui_test::Harness<Host>, i: usize| h.find(Role::Label, &format!("Клип {i}")).map(|e| (e.rect().x, e.rect().y));
+        // A line of the inbox and what is left of it, and two lines of the others.
+        let [a, b, c, d, e] = [8, 7, 6, 4, 1].map(|i| at(&h, i).unwrap());
+        assert!(a.1 == b.1 && b.1 == c.1 && a.0 < b.0 && b.0 < c.0 && at(&h, 5).is_none(), "{a:?} {b:?} {c:?}");
+        assert!(d.0 == a.0 && d.1 > a.1 && e.0 == a.0 && e.1 > d.1, "{d:?} {e:?}");
+        assert!(h.find(Role::Button, "Ещё 1").is_some());
+
+        // Its details open under the line and push the next one down; another takes their place.
+        for i in [4, 3] {
+            let (x, y) = at(&h, i).unwrap();
+            h.click_at((x + 5.0, y - 60.0));
+            h.settle();
+            assert!(h.find(Role::Label, &format!("{i}.mp4")).is_some() && h.app.0.library.open.len() == 1);
+            assert!(at(&h, 4).unwrap() == d && at(&h, 1).is_none_or(|p| p.1 > e.1 + LARGE.1));
+        }
+        let (x, y) = at(&h, 3).unwrap();
+        h.click_at((x + 5.0, y - 60.0));
+        h.settle();
+        assert!(h.app.0.library.open.is_empty() && at(&h, 1).unwrap() == e);
+
+        // With Ctrl and Shift they are selected, in the order they are seen in.
+        for (i, held) in [(8, (true, false)), (4, (false, true))] {
+            let (x, y) = at(&h, i).unwrap();
+            h.app.0.library.held = held;
+            h.click_at((x + 5.0, y - 60.0));
+            h.app.0.library.held = (false, false);
+            h.frame();
+        }
+        assert_eq!(h.app.0.library.picked.len(), 4);
+        assert!(h.find(Role::Button, "Показать списком").is_some());
+    }
+
+    #[test]
+    fn a_large_window_keeps_its_cards() {
+        struct Host(Clipper);
+        impl cpui::App for Host {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.panel_ui(ui);
+            }
+        }
+        for size in [(760.0, 2000.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+            let mut app = Clipper::new(None, true);
+            app.clips = (0..300).map(|i| clip(Path::new(&format!("{i}.mp4")), "", &[], &["Roblox"], 30.0)).collect();
+            app.config.lock().unwrap().grid = true;
+            app.panel.page = Page::Clips;
+            let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(size.0, size.1), Host(app));
+            h.settle();
+            // The next frame does not forget those of this one.
+            h.app.0.library.faces.insert("kept".into(), None);
+            h.frame();
+            assert!(h.app.0.library.faces.contains_key(Path::new("kept")), "{size:?} {}", h.app.0.library.faces.len());
+        }
+    }
+
+    #[test]
     fn clips_are_changed_together() {
         struct Host(Clipper);
         impl cpui::App for Host {
@@ -1482,7 +1690,7 @@ mod tests {
     }
 
     #[test]
-    fn faces_without_colour_are_made_anew_one_at_a_time() {
+    fn old_faces_are_made_anew_one_at_a_time() {
         struct Host(Clipper);
         impl cpui::App for Host {
             fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -1490,9 +1698,9 @@ mod tests {
             }
         }
         let paths = ["a", "b"].map(|n| std::env::temp_dir().join(format!("clipper-plain-{n}-{}.mp4", std::process::id())));
-        for color in [false, true] {
+        for (color, grid) in [(false, false), (true, false), (false, true)] {
             let mut app = Clipper::new(None, true);
-            app.config.lock().unwrap().color = color;
+            (app.config.lock().unwrap().color, app.config.lock().unwrap().grid) = (color, grid);
             app.panel.page = Page::Clips;
             app.clips = paths.iter().map(|p| clip(p, "", &[], &["Game"], 1.0)).collect();
             paths.iter().for_each(|p| film::save_face(p, &[7; 128 * 72]).unwrap());
@@ -1501,15 +1709,15 @@ mod tests {
             let mut h = cpui_test::Harness::with(cpui_test::Setup::new().size(760.0, 720.0), Host(app));
             h.settle();
             let l = &h.app.0.library;
-            assert_eq!((l.making.len(), l.plain.len(), l.faces.values().flatten().count()), if color { (1, 1, 2) } else { (0, 0, 2) });
-            if color {
+            assert_eq!((l.making.len(), l.old.len(), l.faces.values().flatten().count()), if color || grid { (1, 1, 2) } else { (0, 0, 2) });
+            if color || grid {
                 // It fails here, and is not tried again.
                 for path in paths.iter().rev() {
                     h.app.0.on_faced(path);
                     h.settle();
                 }
                 let l = &h.app.0.library;
-                assert_eq!((l.making.len(), l.plain.len(), l.tried.len()), (0, 0, 2));
+                assert_eq!((l.making.len(), l.old.len(), l.tried.len()), (0, 0, 2));
             }
         }
         paths.iter().for_each(|p| film::drop_face(p));

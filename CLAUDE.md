@@ -104,8 +104,8 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
   does that first closes the `Making` of the clip.
 - **Faces.** Each clip has one picture in `thumbs`, `film::FACE` large, for both the list and the unfolded clip. It is made
   out of the file by `Making` once the clip is saved or trimmed. Older versions kept only a small one: the first time
-  such a clip is unfolded, the face is made anew. Others kept only the brightness. With `color` on, faces without colour
-  are made anew once they are seen in the list, one at a time.
+  such a clip is unfolded, the face is made anew. Others kept only the brightness. Faces without
+  colour with `color` on, and small ones in the grid, are made anew once they are seen, one at a time.
 - **Copies for Discord.** `clipper-rec.exe --shrink <JSON>` is another process of its own: `Job` in
   `recorder/src/shrink.rs` reads what `Shrink::start` in `app/src/shrink.rs` writes, and `Line` there reads what it
   tells. It gives up when its stdin closes. FFmpeg writes much to stderr, so it must not be a pipe that nobody reads.
