@@ -95,6 +95,7 @@ pub struct dstr {
 
 pub const OUTPUT_FLAGS: u32 = 1 | 2 | 4 | 16; // AV, encoded, several audio tracks
 pub const GS_BGRA: c_int = 5;
+pub const OBS_ORDER_MOVE_BOTTOM: c_int = 3;
 
 pub type LogHandler = extern "C" fn(c_int, *const c_char, *mut c_void, *mut c_void);
 pub type CrashHandler = extern "C" fn(*const c_char, *mut c_void, *mut c_void);
@@ -140,6 +141,7 @@ unsafe extern "C" {
     pub fn obs_scene_add(s: *mut obs_scene, src: *mut obs_source) -> *mut obs_sceneitem;
     pub fn obs_sceneitem_remove(i: *mut obs_sceneitem);
     pub fn obs_sceneitem_set_visible(i: *mut obs_sceneitem, v: bool) -> bool;
+    pub fn obs_sceneitem_set_order(i: *mut obs_sceneitem, movement: c_int);
     pub fn obs_sceneitem_set_bounds_type(i: *mut obs_sceneitem, t: c_int);
     pub fn obs_sceneitem_set_bounds(i: *mut obs_sceneitem, b: *const vec2);
 

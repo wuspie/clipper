@@ -42,12 +42,22 @@ enum Command {
     Quit,
 }
 
-#[derive(Deserialize, Clone, PartialEq)]
+#[derive(Deserialize, Clone)]
 struct Game {
     name: String,
     window: String,
+    pid: u32,
     /// `auto`, `game`, `window` or `screen`.
     method: String,
+}
+
+impl Game {
+    /// Whether what captures this one captures the other as well: the same process, whatever the
+    /// title of its window says.
+    fn runs_on(&self, other: &Game) -> bool {
+        let kind = |g: &Game| g.window.split_once(':').map(|(_, kind)| kind.to_owned());
+        self.pid == other.pid && self.method == other.method && kind(self) == kind(other)
+    }
 }
 
 #[derive(Deserialize)]
@@ -291,6 +301,9 @@ impl Layer {
     fn show(&self, visible: bool) {
         unsafe { obs_sceneitem_set_visible(self.item, visible) };
     }
+    fn lower(&self) {
+        unsafe { obs_sceneitem_set_order(self.item, OBS_ORDER_MOVE_BOTTOM) };
+    }
     fn has_picture(&self) -> bool {
         unsafe { obs_source_get_width(self.source) > 0 }
     }
@@ -408,6 +421,22 @@ struct Mark {
 /// so after this it is stuck.
 const LATE: Duration = Duration::from_secs(3);
 
+/// How long a hook that has never given a picture is tried beside the capture of the window. Some
+/// games create their picture late.
+const HOOK_TRIES: Duration = Duration::from_secs(60);
+
+/// Whether a game should have a hook. With `auto`, one that never `gave` a picture is dropped once
+/// the window has been captured for a while, as each try injects into the game again. It gets
+/// another while when the window loses its picture or has it back: the game may have opened another
+/// window. A minimized game looks the same, so that try ends too. `steady` is how long `mode` has
+/// lasted.
+fn wants_hook(has: bool, method: &str, gave: bool, mode: &str, steady: Duration) -> bool {
+    if method != "auto" || gave || !matches!(mode, "window" | "hidden") {
+        return has;
+    }
+    steady < HOOK_TRIES
+}
+
 struct Recorder {
     size: (u32, u32),
     fps: u32,
@@ -436,10 +465,14 @@ struct ActiveGame {
     info: Game,
     since: Instant,
     hook: Option<Layer>,
+    /// The hook has given a picture before.
+    hook_gave: bool,
     window: Option<Layer>,
     /// Since when the game's own picture has been black.
     black: Option<Instant>,
     mode: &'static str,
+    /// Since when, without the time on pause.
+    mode_since: Instant,
     /// It has given a picture before.
     seen: bool,
 }
@@ -450,10 +483,13 @@ fn now_usec() -> i64 {
 
 impl Recorder {
     fn set_scene(&mut self, game: Option<Game>) {
-        if game.is_some() && game.as_ref() == self.game.as_ref().map(|g| &g.info) {
-            return;
-        }
         let label = game.as_ref().map_or("Desktop".to_owned(), |g| g.name.clone());
+        if let (Some(new), Some(active)) = (&game, &mut self.game)
+            && new.runs_on(&active.info)
+        {
+            active.info = new.clone();
+            return self.show_in_timeline(label);
+        }
         if let Some(old) = self.game.take() {
             old.hook.into_iter().chain(old.window).for_each(Layer::remove);
         }
@@ -466,20 +502,27 @@ impl Recorder {
             }
         }
         if let Some(info) = game {
-            let hook = (info.method == "auto" || info.method == "game").then(|| {
-                let s = Data::new().str("capture_mode", "window").str("window", &info.window).int("priority", 2).bool("capture_cursor", true);
-                Layer::new(self.scene, source("game_capture", "game", s), self.size)
-            });
-            let mut active = ActiveGame { info, since: Instant::now(), hook: hook.flatten(), window: None, black: None, mode: "screen", seen: false };
+            let hook = if info.method == "auto" || info.method == "game" { self.hook_layer(&info.window) } else { None };
+            let now = Instant::now();
+            let mut active = ActiveGame { info, since: now, hook, hook_gave: false, window: None, black: None, mode: "screen", mode_since: now, seen: false };
             if active.info.method == "window" {
                 active.window = self.window_layer(&active.info.window);
             }
             self.game = Some(active);
         }
+        self.show_in_timeline(label);
+        self.arrange();
+    }
+
+    fn show_in_timeline(&mut self, label: String) {
         if self.timeline.last().is_none_or(|(_, last)| *last != label) {
             self.timeline.push((now_usec(), label));
         }
-        self.arrange();
+    }
+
+    fn hook_layer(&self, window: &str) -> Option<Layer> {
+        let s = Data::new().str("capture_mode", "window").str("window", window).int("priority", 2).bool("capture_cursor", true);
+        Layer::new(self.scene, source("game_capture", "game", s), self.size)
     }
 
     fn window_layer(&self, window: &str) -> Option<Layer> {
@@ -493,6 +536,7 @@ impl Recorder {
         if let Some(mut game) = self.game.take() {
             let hooked = game.hook.as_ref().is_some_and(Layer::has_picture);
             if hooked {
+                game.hook_gave = true;
                 let dark = self.probe.brightest(game.hook.as_ref().unwrap().source).is_some_and(|b| b < 6);
                 game.black = if dark { game.black.or(Some(Instant::now())) } else { None };
             }
@@ -521,6 +565,19 @@ impl Recorder {
             if mode == "window" && black && let Some(hook) = game.hook.take() {
                 hook.remove();
                 game.black = None;
+            }
+            // While paused nothing is captured, so that time is no try.
+            if mode != game.mode || (self.paused && game.hook.is_some()) {
+                game.mode_since = Instant::now();
+            }
+            if !wants_hook(game.hook.is_some(), &game.info.method, game.hook_gave, mode, game.mode_since.elapsed()) {
+                game.hook.take().into_iter().for_each(Layer::remove);
+            } else if game.hook.is_none() {
+                game.hook = self.hook_layer(&game.info.window);
+                // Below the window, so that a black picture does not cover it.
+                if let Some(hook) = &game.hook {
+                    hook.lower();
+                }
             }
             for layer in game.hook.iter().chain(&game.window) {
                 layer.show(!self.paused);
@@ -1003,5 +1060,40 @@ mod tests {
         // Three times as wide as tall, and as tall as wide: in 16 by 9.
         assert_eq!(margins((3200, 900), (1600, 900)), (0.0, 450.0));
         assert_eq!(margins((900, 900), (1600, 900)), (350.0, 0.0));
+    }
+
+    #[test]
+    fn a_hook_without_a_picture_is_given_up() {
+        let (early, late) = (HOOK_TRIES / 2, HOOK_TRIES);
+        assert!(wants_hook(true, "auto", false, "window", early));
+        assert!(!wants_hook(true, "auto", false, "window", late));
+        assert!(!wants_hook(false, "auto", false, "window", late));
+        // Nothing else has a picture yet.
+        assert!(wants_hook(true, "auto", false, "screen", late * 10));
+        // The window lost its picture or got it back.
+        assert!(wants_hook(false, "auto", false, "hidden", Duration::ZERO));
+        assert!(!wants_hook(true, "auto", false, "hidden", late));
+        assert!(wants_hook(false, "auto", false, "window", Duration::ZERO));
+    }
+
+    #[test]
+    fn a_hook_that_worked_or_was_chosen_stays() {
+        for mode in ["game", "window", "hidden", "screen"] {
+            assert!(wants_hook(true, "auto", true, mode, HOOK_TRIES * 10));
+            assert!(wants_hook(true, "game", false, mode, HOOK_TRIES * 10));
+            // One dropped for a black picture, and methods without a hook.
+            assert!(!wants_hook(false, "auto", true, mode, Duration::ZERO));
+            assert!(!wants_hook(false, "window", false, mode, Duration::ZERO));
+        }
+    }
+
+    #[test]
+    fn a_new_title_is_the_same_game() {
+        let game = |window: &str, pid, method: &str| Game { name: window.into(), window: window.into(), pid, method: method.into() };
+        let old = game("Menu:Unity:a.exe", 1, "auto");
+        assert!(game("Level 1#3A x:Unity:a.exe", 1, "auto").runs_on(&old));
+        assert!(!game("Menu:Unity:a.exe", 2, "auto").runs_on(&old));
+        assert!(!game("Menu:Unity:a.exe", 1, "game").runs_on(&old));
+        assert!(!game("Menu:Splash:a.exe", 1, "auto").runs_on(&old));
     }
 }

@@ -278,7 +278,7 @@ impl Clipper {
         let game = self.game.as_ref().map(|g| {
             let rule = self.config.lock().unwrap().games.get(&g.window.exe().to_lowercase()).map(|r| r.method.clone());
             let method = rule.filter(|m| !m.is_empty()).unwrap_or_else(|| "auto".into());
-            json!({ "name": g.name, "window": g.window.obs_window(), "method": method })
+            json!({ "name": g.name, "window": g.window.obs_window(), "pid": g.window.pid, "method": method })
         });
         self.send(json!({ "cmd": "scene", "game": game }));
     }
