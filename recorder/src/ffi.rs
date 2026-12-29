@@ -95,6 +95,7 @@ pub struct dstr {
 
 pub const OUTPUT_FLAGS: u32 = 1 | 2 | 4 | 16; // AV, encoded, several audio tracks
 pub const GS_BGRA: c_int = 5;
+pub const OBS_ORDER_MOVE_TOP: c_int = 2;
 pub const OBS_ORDER_MOVE_BOTTOM: c_int = 3;
 
 pub type LogHandler = extern "C" fn(c_int, *const c_char, *mut c_void, *mut c_void);

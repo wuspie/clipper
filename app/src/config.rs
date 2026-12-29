@@ -50,6 +50,8 @@ pub struct Config {
     pub fps: u32,
     pub monitor: String,
     pub microphone: String,
+    /// Records the screen while a game runs but another program is in front of it.
+    pub screen_away: bool,
     pub games: BTreeMap<String, Rule>,
     /// Look for new versions, and install them at the next start.
     pub updates: bool,
@@ -81,6 +83,7 @@ impl Default for Config {
             fps: 60,
             monitor: String::new(),
             microphone: String::new(),
+            screen_away: false,
             games: BTreeMap::new(),
             updates: true,
             lang: String::new(),
@@ -149,11 +152,15 @@ impl Config {
         (self.color, self.stock) = (stock.is_colored(), stock.tag().into());
     }
 
-    /// The size of the picture when recording begins with these `screens`. The recorder takes the same
-    /// one of them: the main one if the one that was chosen is gone.
+    /// The one of `screens` that is recorded. The recorder takes the same: the main one if the one that
+    /// was chosen is gone.
+    pub fn screen<'a>(&self, screens: &'a [Screen]) -> Option<&'a Screen> {
+        screens.iter().find(|s| s.id == self.monitor).or_else(|| screens.iter().find(|s| s.main)).or(screens.first())
+    }
+
+    /// The size of the picture when recording begins with these `screens`.
     pub fn picture(&self, screens: &[Screen]) -> (u32, u32) {
-        let screen = screens.iter().find(|s| s.id == self.monitor).or_else(|| screens.iter().find(|s| s.main)).or(screens.first());
-        picture_size(self.height, screen.map(|s| s.size))
+        picture_size(self.height, self.screen(screens).map(|s| s.size))
     }
 
     /// Megabytes the recorder takes with a full buffer: usually, and in the busiest scenes. From

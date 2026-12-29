@@ -5,7 +5,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{FILETIME, POINT, RECT, SYSTEMTIME};
 use windows_sys::Win32::Graphics::Gdi::{
     DEVMODEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
-    MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
 };
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Registry::*;
@@ -51,16 +51,35 @@ pub struct Screen {
     pub size: (u32, u32),
 }
 
+/// The video output number `i`, or the screen number `i` of the output named `of`.
+unsafe fn display(of: *const u16, i: u32, flags: u32) -> Option<DISPLAY_DEVICEW> {
+    unsafe {
+        let mut d: DISPLAY_DEVICEW = std::mem::zeroed();
+        d.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+        (EnumDisplayDevicesW(of, i, &mut d, flags) != 0).then_some(d)
+    }
+}
+
+/// The `Screen::id` of what is connected to the output `name`.
+unsafe fn screen_id(name: &[u16; 32]) -> String {
+    unsafe { display(name.as_ptr(), 0, EDD_GET_DEVICE_INTERFACE_NAME) }.map_or_else(|| from_wide(name), |m| from_wide(&m.DeviceID))
+}
+
+/// The `Screen::id` of the screen that most of a window is on.
+pub fn screen_of(window: isize) -> Option<String> {
+    unsafe {
+        let mut m: MONITORINFOEXW = std::mem::zeroed();
+        m.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let monitor = MonitorFromWindow(window as _, MONITOR_DEFAULTTONEAREST);
+        (GetMonitorInfoW(monitor, (&raw mut m).cast()) != 0).then(|| screen_id(&m.szDevice))
+    }
+}
+
 /// The screens there are at the moment. Asked of their modes, as the bounds of a monitor are scaled
 /// for a program that has not said yet that it knows about scale.
 pub fn screens() -> Vec<Screen> {
     unsafe {
-        let device = |of: *const u16, i: u32, flags: u32| {
-            let mut d: DISPLAY_DEVICEW = std::mem::zeroed();
-            d.cb = size_of::<DISPLAY_DEVICEW>() as u32;
-            (EnumDisplayDevicesW(of, i, &mut d, flags) != 0).then_some(d)
-        };
-        let outputs = (0..).map_while(|i| device(null(), i, 0)).filter(|d| d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0);
+        let outputs = (0..).map_while(|i| display(null(), i, 0)).filter(|d| d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0);
         outputs
             .filter_map(|d| {
                 let name = d.DeviceName.as_ptr();
@@ -69,8 +88,7 @@ pub fn screens() -> Vec<Screen> {
                 if EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut mode) == 0 {
                     return None;
                 }
-                let id = device(name, 0, EDD_GET_DEVICE_INTERFACE_NAME).map_or(from_wide(&d.DeviceName), |m| from_wide(&m.DeviceID));
-                Some(Screen { id, main: d.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0, size: (mode.dmPelsWidth, mode.dmPelsHeight) })
+                Some(Screen { id: screen_id(&d.DeviceName), main: d.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0, size: (mode.dmPelsWidth, mode.dmPelsHeight) })
             })
             .collect()
     }
@@ -226,6 +244,14 @@ pub fn file_time(at: u64) -> String {
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, PostMessageW, WM_CLOSE, WS_POPUP};
+
+    #[test]
+    fn a_window_is_on_one_of_the_screens() {
+        let on = screen_of(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow() } as isize);
+        let screens = screens();
+        // A computer without a screen has none for the window either.
+        assert!(screens.is_empty() || on.is_some_and(|id| screens.iter().any(|s| s.id == id)));
+    }
 
     #[test]
     fn times_of_files_are_written() {

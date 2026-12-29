@@ -150,6 +150,7 @@ texts! {
     paused_locked: "paused: the computer is locked", "пауза: компьютер заблокирован", "en pausa: el equipo está bloqueado", "em pausa: o computador está bloqueado", "Pause: der Computer ist gesperrt";
     game_hidden: "the game is minimized, the desktop stays out of the clip", "игра свёрнута, рабочий стол в клип не попадает", "el juego está minimizado, el escritorio no entra en el clip", "o jogo está minimizado, a área de trabalho não entra no clipe", "das Spiel ist minimiert, der Desktop kommt nicht in den Clip";
     black(method): "{method}: the picture is black", "{method}: кадр чёрный", "{method}: la imagen está negra", "{method}: a imagem está preta", "{method}: das Bild ist schwarz";
+    game_away: "the game is not in focus, recording the screen", "игра не в фокусе, пишется экран", "el juego no está en primer plano, se graba la pantalla", "o jogo não está em foco, gravando a tela", "das Spiel ist nicht im Vordergrund, der Bildschirm wird aufgenommen";
     hooking(method): "connecting to the game, {method} meanwhile", "подключаюсь к игре, пока {method}", "conectando con el juego, mientras tanto {method}", "conectando ao jogo, por enquanto {method}", "verbinde mit dem Spiel, solange {method}";
     not_hooked(method): "the game did not let itself be captured, using {method}", "игра не дала себя захватить, работает {method}", "el juego no se dejó capturar, se usa {method}", "o jogo não permitiu a captura, usando {method}", "das Spiel ließ sich nicht aufnehmen, es läuft {method}";
     picture_good(method): "{method}, the picture is live", "{method}, картинка живая", "{method}, la imagen llega bien", "{method}, a imagem está ativa", "{method}, das Bild ist da";
@@ -268,6 +269,8 @@ texts! {
     sources: "Sources", "Источники", "Fuentes", "Fontes", "Quellen";
     screen: "Screen", "Экран", "Pantalla", "Tela", "Bildschirm";
     screen_about: "Recorded while there is no game", "Пишется, когда игры нет", "Se graba cuando no hay juego", "Gravada quando não há jogo", "Wird aufgenommen, wenn kein Spiel läuft";
+    screen_away: "Record the screen when the game is not in focus", "Записывать экран, когда игра не в фокусе", "Grabar la pantalla cuando el juego no está en primer plano", "Gravar a tela quando o jogo não está em foco", "Bildschirm aufnehmen, wenn das Spiel nicht im Vordergrund ist";
+    screen_away_about: "Everything on it gets into the clip, messages too", "В клип попадёт всё, что на нём, и переписка тоже", "Todo lo que haya en ella entra en el clip, también los mensajes", "Tudo o que estiver nela entra no clipe, mensagens também", "Alles darauf kommt in den Clip, auch Nachrichten";
     microphone_about: "A track of its own and the common mix", "Отдельная дорожка и общий микс", "Pista propia y mezcla común", "Faixa própria e mixagem geral", "Eigene Spur und gemeinsamer Mix";
     main_screen: "Main screen", "Основной экран", "Pantalla principal", "Tela principal", "Hauptbildschirm";
     windows_default: "Windows default", "По умолчанию в Windows", "Predeterminado de Windows", "Padrão do Windows", "Windows-Standard";

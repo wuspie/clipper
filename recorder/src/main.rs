@@ -50,6 +50,9 @@ struct Game {
     pid: u32,
     /// `auto`, `game`, `window` or `screen`.
     method: String,
+    /// Another program is in front of it, and the screen is to be recorded meanwhile.
+    #[serde(default)]
+    away: bool,
 }
 
 impl Game {
@@ -302,6 +305,9 @@ impl Layer {
     fn show(&self, visible: bool) {
         unsafe { obs_sceneitem_set_visible(self.item, visible) };
     }
+    fn raise(&self) {
+        unsafe { obs_sceneitem_set_order(self.item, OBS_ORDER_MOVE_TOP) };
+    }
     fn lower(&self) {
         unsafe { obs_sceneitem_set_order(self.item, OBS_ORDER_MOVE_BOTTOM) };
     }
@@ -488,6 +494,8 @@ struct Recorder {
     fps: u32,
     scene: *mut obs_scene,
     screen: Layer,
+    /// The screen lies over the game, which is away.
+    screen_raised: bool,
     /// Desktop duplication was asked for and has not given a picture yet.
     screen_untried: bool,
     /// Since when it has been shown without one.
@@ -530,12 +538,17 @@ fn now_usec() -> i64 {
 
 impl Recorder {
     fn set_scene(&mut self, game: Option<Game>) {
-        let label = game.as_ref().map_or("Desktop".to_owned(), |g| g.name.clone());
+        let label = game.as_ref().filter(|g| !g.away).map_or("Desktop".to_owned(), |g| g.name.clone());
         if let (Some(new), Some(active)) = (&game, &mut self.game)
             && new.runs_on(&active.info)
         {
+            let turned = active.info.away != new.away;
             active.info = new.clone();
-            return self.show_in_timeline(label);
+            self.show_in_timeline(label);
+            if turned {
+                self.arrange();
+            }
+            return;
         }
         if let Some(old) = self.game.take() {
             old.hook.into_iter().chain(old.window).for_each(Layer::remove);
@@ -577,7 +590,9 @@ impl Recorder {
         Layer::new(self.scene, source("window_capture", "window", s), self.size)
     }
 
-    /// Picks the best capture that works: the game, then its window, then the screen.
+    /// Picks the best capture that works: the game, then its window, then the screen. While the game is
+    /// away the screen lies over it. The game is captured on below: it is seen until the screen has its
+    /// first picture, and is there at once when the user is back, without a new hook.
     fn arrange(&mut self) {
         let mut mode = "screen";
         if let Some(mut game) = self.game.take() {
@@ -602,7 +617,7 @@ impl Recorder {
                 spare.remove();
             }
             // A game that stops giving a picture is minimized: what is on the screen then was not
-            // meant for a clip of it.
+            // meant for a clip of it, unless the user asked for that with `away`.
             game.seen |= mode != "screen";
             if mode == "screen" && game.seen {
                 mode = "hidden";
@@ -632,7 +647,16 @@ impl Recorder {
             game.mode = mode;
             self.game = Some(game);
         }
-        let shown = mode == "screen" && !self.paused;
+        let away = self.game.as_ref().is_some_and(|g| g.info.away);
+        // Each time, as captures of the game made meanwhile come on top.
+        if away {
+            self.screen.raise();
+        } else if self.screen_raised {
+            self.screen.lower();
+        }
+        self.screen_raised = away;
+        // Not kept running while the user plays: that may slow down a full-screen game.
+        let shown = (mode == "screen" || away) && !self.paused;
         self.screen.show(shown);
         self.check_screen(shown);
     }
@@ -668,7 +692,7 @@ impl Recorder {
             .collect();
         emit(json!({
             "ev": "status", "timeline": self.timeline_until(now_usec()).1, "secs": secs, "bytes": bytes, "packets": packets, "encoder": self.encoder,
-            "mode": self.game.as_ref().map_or("screen", |g| g.mode),
+            "mode": self.game.as_ref().map_or("screen", |g| if g.info.away && self.screen.has_picture() { "away" } else { g.mode }),
             "game": self.game.as_ref().map(|g| &g.info.name),
             "hook_secs": self.game.as_ref().map(|g| g.since.elapsed().as_secs()),
             "bright": self.probe.brightest(scene), "peaks": peaks, "paused": self.paused, "ram": memory_bytes(),
@@ -975,6 +999,7 @@ fn start(cfg: &Config) -> Result<Recorder, String> {
             fps: cfg.fps,
             scene,
             screen,
+            screen_raised: false,
             screen_untried: method == SCREEN_DXGI,
             screen_empty: None,
             game: None,
@@ -1158,12 +1183,14 @@ mod tests {
 
     #[test]
     fn a_new_title_is_the_same_game() {
-        let game = |window: &str, pid, method: &str| Game { name: window.into(), window: window.into(), pid, method: method.into() };
+        let game = |window: &str, pid, method: &str| Game { name: window.into(), window: window.into(), pid, method: method.into(), away: false };
         let old = game("Menu:Unity:a.exe", 1, "auto");
         assert!(game("Level 1#3A x:Unity:a.exe", 1, "auto").runs_on(&old));
         assert!(!game("Menu:Unity:a.exe", 2, "auto").runs_on(&old));
         assert!(!game("Menu:Unity:a.exe", 1, "game").runs_on(&old));
         assert!(!game("Menu:Splash:a.exe", 1, "auto").runs_on(&old));
+        // Its captures stay while the user is elsewhere.
+        assert!(Game { away: true, ..old.clone() }.runs_on(&old));
     }
 
     #[test]

@@ -78,7 +78,7 @@ pub fn method_name(method: &str) -> &'static str {
     match method {
         "game" => t::game_capture(),
         "window" => t::window_capture(),
-        "screen" => t::screen_capture(),
+        "screen" | "away" => t::screen_capture(),
         _ => t::automatic(),
     }
 }
@@ -114,7 +114,9 @@ pub fn checks(f: &Facts<'_>) -> Vec<Check> {
         } else if s.mode == "hidden" {
             add(t::picture(), Level::Waiting, t::game_hidden().into(), None);
         } else if s.bright.is_some_and(|b| b < 6) {
-            add(t::picture(), Level::Warning, t::black(method), f.game.map(|_| Fix::NextMethod).or(Some(Fix::Settings)));
+            add(t::picture(), Level::Warning, t::black(method), f.game.filter(|_| s.mode != "away").map(|_| Fix::NextMethod).or(Some(Fix::Settings)));
+        } else if s.mode == "away" {
+            add(t::picture(), Level::Good, t::game_away().into(), None);
         } else if wants_game && s.mode != "game" && waited < 20 {
             add(t::picture(), Level::Waiting, t::hooking(method), None);
         } else if wants_game && s.mode != "game" {
@@ -204,6 +206,9 @@ mod tests {
         assert_eq!(level(&checks(&late), "Рекордер").0, Level::Waiting);
 
         let game = Game { window: WindowInfo { path: r"C:\g.exe".into(), elevated: true, ..WindowInfo::default() }, name: "G".into(), why: crate::detect::Why::Title };
+        let away = Status { mode: "away".into(), hook_secs: Some(60), ..good.clone() };
+        assert_eq!(level(&checks(&Facts { game: Some(&game), ..facts(&config, Some(&away)) }), "Картинка"), (Level::Good, None));
+
         let stuck = Status { mode: "window".into(), hook_secs: Some(60), ..good };
         let all = checks(&Facts { game: Some(&game), ..facts(&config, Some(&stuck)) });
         assert_eq!(level(&all, "Картинка"), (Level::Warning, Some(Fix::NextMethod)));

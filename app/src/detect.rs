@@ -14,6 +14,7 @@ use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::config::Config;
+use crate::system;
 use crate::text as t;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,7 +51,10 @@ pub struct Game {
 pub enum Seen {
     /// Another program came to the front; whether it is a game.
     Front(WindowInfo, bool),
+    /// The user has just come to a game, or there is none any more.
     Game(Option<Game>),
+    /// The user has gone from the game to another program on the recorded screen, or is back.
+    Away(bool),
     Locked(bool),
 }
 
@@ -274,6 +278,47 @@ pub fn rect_of(monitor: HMONITOR) -> RECT {
     }
 }
 
+/// How long another program has to be in front before the game is left for it. Some windows come
+/// forward only for a moment.
+const SETTLES: Duration = Duration::from_millis(250);
+
+/// Whether the user is away from the game.
+#[derive(Default)]
+struct Focus {
+    away: bool,
+    /// Since when another program has been in front.
+    since: Option<Instant>,
+}
+
+impl Focus {
+    /// Takes in whether another program is in front, and tells whether `away` has changed. Coming back
+    /// counts at once.
+    fn turn(&mut self, out: bool, now: Instant) -> bool {
+        self.since = out.then(|| self.since.unwrap_or(now));
+        let away = self.since.is_some_and(|since| now - since >= SETTLES);
+        std::mem::replace(&mut self.away, away) != away
+    }
+
+    /// Another program is in front, but not for long enough yet.
+    fn settles(&self) -> bool {
+        self.since.is_some() && !self.away
+    }
+}
+
+/// Whether going to the window `front` leaves the game for something on the recorded screen. Going to
+/// another screen does not: the game can still be seen on its own.
+fn leaves(front: &WindowInfo, game: &WindowInfo, config: &Config) -> bool {
+    if !config.screen_away || front.pid == game.pid {
+        return false;
+    }
+    // The desktop is one window over all screens.
+    if matches!(front.class.as_str(), "Progman" | "WorkerW") {
+        return true;
+    }
+    let screens = system::screens();
+    config.screen(&screens).map(|s| &s.id) == system::screen_of(front.hwnd).as_ref()
+}
+
 /// Runs for as long as the program does.
 pub fn watch(config: Arc<Mutex<Config>>, report: impl Fn(Seen)) {
     // The system posts the event to this thread; looking is done by the loop below.
@@ -286,18 +331,23 @@ pub fn watch(config: Arc<Mutex<Config>>, report: impl Fn(Seen)) {
     let mut guessed: Option<Instant> = None;
     let mut last_rules = config.lock().unwrap().games.clone();
     let mut locked = false;
+    let mut focus = Focus::default();
+    // Milliseconds until the next look.
+    let mut wait = 1000;
     loop {
         unsafe {
             // Wakes at once when another window comes forward. Once a second it also notices a
             // game ending, or a window that has turned full-screen.
-            MsgWaitForMultipleObjects(0, null(), 0, 1000, QS_ALLINPUT);
+            MsgWaitForMultipleObjects(0, null(), 0, wait, QS_ALLINPUT);
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 DispatchMessageW(&msg);
             }
         }
+        wait = 1000;
         if current.as_ref().is_some_and(|g| !running(g.window.pid)) {
             current = None;
+            focus = Focus::default();
             report(Seen::Game(None));
         }
         let front = window_info(unsafe { GetForegroundWindow() });
@@ -308,6 +358,13 @@ pub fn watch(config: Arc<Mutex<Config>>, report: impl Fn(Seen)) {
         }
         let Some(front) = front.filter(|w| !lock && w.exe().to_lowercase() != "clipper.exe" && !w.path.as_os_str().is_empty()) else { continue };
         let snapshot = config.lock().unwrap().clone();
+        let out = current.as_ref().is_some_and(|g| leaves(&front, &g.window, &snapshot));
+        if focus.turn(out, Instant::now()) {
+            report(Seen::Away(focus.away));
+        }
+        if focus.settles() {
+            wait = 50;
+        }
         let same = (front.pid, front.fullscreen, &front.title) == (last.pid, last.fullscreen, &last.title);
         let rules_changed = snapshot.games != last_rules;
         if rules_changed && let Some(g) = &current {
@@ -315,6 +372,7 @@ pub fn watch(config: Arc<Mutex<Config>>, report: impl Fn(Seen)) {
             let verdict = classify(&g.window, &snapshot, &installed, file_description);
             if verdict.is_none() {
                 current = None;
+                focus = Focus::default();
                 report(Seen::Game(None));
             }
         }
@@ -339,6 +397,7 @@ pub fn watch(config: Arc<Mutex<Config>>, report: impl Fn(Seen)) {
             let changed = current.as_ref().is_none_or(|g| g.window.pid != front.pid || g.name != name) || rules_changed;
             let game = Game { window: front, name, why };
             current = Some(game.clone());
+            focus = Focus::default();
             if changed {
                 report(Seen::Game(Some(game)));
             }
@@ -386,6 +445,31 @@ mod tests {
         assert_eq!(name(&window(r"C:\Games\Foo\foo.exe", "Foo", true), &c).as_deref(), Some("Foo"));
         assert_eq!(name(&window(r"C:\Games\Foo\foo.exe", "Foo", false), &c), None);
         assert_eq!(name(&window(r"C:\jdk\javaw.exe", "Minecraft 1.21", false), &c).as_deref(), Some("Minecraft"));
+    }
+
+    #[test]
+    fn a_glance_away_from_the_game_does_not_count() {
+        let (mut focus, start) = (Focus::default(), Instant::now());
+        assert!(!focus.turn(true, start) && focus.settles());
+        assert!(!focus.turn(false, start + SETTLES / 2) && !focus.settles());
+        // Counted anew.
+        assert!(!focus.turn(true, start + SETTLES) && !focus.away);
+        assert!(focus.turn(true, start + SETTLES * 2) && focus.away && !focus.settles());
+        assert!(!focus.turn(true, start + SETTLES * 3) && focus.away);
+        // Back at once.
+        assert!(focus.turn(false, start + SETTLES * 3) && !focus.away);
+    }
+
+    #[test]
+    fn the_game_is_left_only_if_the_user_wants_it() {
+        let game = WindowInfo { pid: 1, ..WindowInfo::default() };
+        let desktop = WindowInfo { pid: 2, class: "Progman".into(), ..WindowInfo::default() };
+        let mut config = Config::default();
+        assert!(!leaves(&desktop, &game, &config));
+        config.screen_away = true;
+        assert!(leaves(&desktop, &game, &config));
+        // Another window of the game.
+        assert!(!leaves(&WindowInfo { pid: 1, ..desktop }, &game, &config));
     }
 
     #[test]

@@ -26,6 +26,8 @@ No time to type? **Ctrl+F8** saves the whole buffer at once and tags the clip `#
 
 - The clip ends when you press the key, not when you finish typing.
 - The game, the microphone and Discord get sound tracks of their own.
+- While a game runs, only the game is recorded. A setting, off by default, records the screen whenever the game is not
+  in focus.
 - If the folder of clips is full, a clip goes to another disk inside the computer. This can be turned off.
 - Clips are trimmed without losing quality.
 - Clips are shown as a list or as a grid with large pictures.

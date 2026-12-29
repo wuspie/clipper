@@ -137,6 +137,8 @@ pub struct Clipper {
     /// Loudest sound of each track, and when it was heard.
     sound: [Option<(f32, Instant)>; 4],
     game: Option<Game>,
+    /// Another program is in front of it, and the screen is recorded.
+    away: bool,
     front: Option<(WindowInfo, bool)>,
     locked: bool,
     elevated: bool,
@@ -212,6 +214,7 @@ impl Clipper {
             failed_encoders: Vec::new(),
             sound: [None; 4],
             game: None,
+            away: false,
             front: None,
             locked: false,
             elevated: system::elevated(),
@@ -280,7 +283,7 @@ impl Clipper {
         if new.needs_restart(&old) {
             self.restart_recorder();
         }
-        if new.games != old.games {
+        if new.games != old.games || new.screen_away != old.screen_away {
             self.send_scene();
         }
         if (new.stock(), new.grid) != (old.stock(), old.grid) {
@@ -320,7 +323,9 @@ impl Clipper {
         let game = self.game.as_ref().map(|g| {
             let rule = self.config.lock().unwrap().games.get(&g.window.exe().to_lowercase()).map(|r| r.method.clone());
             let method = rule.filter(|m| !m.is_empty()).unwrap_or_else(|| "auto".into());
-            json!({ "name": g.name, "window": g.window.obs_window(), "pid": g.window.pid, "method": method })
+            // Turned off in the settings, it ends at once: `detect` looks past Clipper's own window.
+            let away = self.away && self.config().screen_away;
+            json!({ "name": g.name, "window": g.window.obs_window(), "pid": g.window.pid, "method": method, "away": away })
         });
         self.send(json!({ "cmd": "scene", "game": game }));
     }
@@ -659,7 +664,11 @@ impl Clipper {
         match seen {
             Seen::Front(window, game) => self.front = Some((window, game)),
             Seen::Game(game) => {
-                self.game = game;
+                (self.game, self.away) = (game, false);
+                self.send_scene();
+            }
+            Seen::Away(on) => {
+                self.away = on;
                 self.send_scene();
             }
             Seen::Locked(on) => {

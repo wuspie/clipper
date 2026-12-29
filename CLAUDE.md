@@ -62,7 +62,11 @@ starts the recorder, talks to it in lines of JSON, and starts it again when it e
 - **A game that cannot be hooked.** With `auto`, `wants_hook` in `recorder/src/main.rs` drops a hook that never gave a
   picture after a minute beside a working window capture, and tries again for a minute when the window loses its picture
   or has it back. The method `game` never gives up. A `scene` with the same `pid`, method and kind of window is the same
-  running game: its captures stay, and only its name and title change.
+  running game: its captures stay, and only its name, title and `away` change.
+- **Away from the game.** With the setting `screen_away`, off by default, `detect::watch` tells when another program has
+  been in front on the recorded screen for `SETTLES`, and `scene` carries it as `away`. The recorder then shows the
+  screen over the captures of the game, which stay shown: OBS unhooks a game whose capture is hidden. The capture of the
+  screen runs only meanwhile, and `mode` in the status is `away`.
 - **Recorder settings.** They go as JSON in the first argument: `spawn` in `app/src/recorder.rs` writes them, `Config` in
   `recorder/src/main.rs` reads them. A setting added there is also added to `Config::needs_restart`.
 - **The size of the picture.** The app chooses it at each start of the recorder: `picture_size` in `app/src/config.rs` keeps

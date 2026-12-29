@@ -409,6 +409,12 @@ impl Clipper {
                     setting(ui, true, t::screen(), t::screen_about(), |ui| {
                         ui.select(&mut p.draft.monitor, &monitors).w_fill();
                     });
+                    setting(ui, false, t::screen_away(), t::screen_away_about(), |ui| {
+                        ui.spacer();
+                        ui.row().translate(8, 0).children(|ui| {
+                            ui.switch(&mut p.draft.screen_away, "").aria_label(t::screen_away());
+                        });
+                    });
                     setting(ui, false, t::microphone(), t::microphone_about(), |ui| {
                         ui.select(&mut p.draft.microphone, &microphones).w_fill();
                     });
